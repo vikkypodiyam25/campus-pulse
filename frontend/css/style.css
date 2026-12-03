@@ -1,0 +1,7 @@
+:root { color-scheme: light; font-family: system-ui, sans-serif; color: #172033; background: #f4f7fb; }
+* { box-sizing: border-box; }
+body { min-height: 100vh; margin: 0; display: grid; place-items: center; padding: 2rem; }
+main { width: min(100%, 42rem); padding: clamp(2rem, 7vw, 4rem); background: white; border: 1px solid #e0e7f0; border-radius: 1rem; box-shadow: 0 1rem 3rem #25385812; }
+h1 { margin-top: 0; color: #2458c6; }
+nav { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: 2rem; }
+a { color: #2458c6; font-weight: 600; }
