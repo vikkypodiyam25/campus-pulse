@@ -1,8 +1,11 @@
-# Import required classes from pydantic-settings
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-# Settings class manages all project configuration
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
 class Settings(BaseSettings):
 
     # PostgreSQL database connection URL
@@ -17,12 +20,10 @@ class Settings(BaseSettings):
     # JWT token expiry time in minutes
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
 
-    # Read environment variables from the .env file
     model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8"
+        env_file=BACKEND_DIR / ".env",
+        env_file_encoding="utf-8",
     )
 
 
-# Create a settings object that other files can use
 settings = Settings()

@@ -3,24 +3,16 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-# Import authentication and users routes
-from app.api.routes import auth, users, campuses
+from app.api.routes.moderation import router as moderation_router
+from app.api.routes.escalations import router as escalation_router
+from app.api.routes.admin import router as admin_router
 
-# Create FastAPI application
 app = FastAPI(
     title="Campus Pulse API",
     description="Campus Issue Management System",
     version="1.0.0"
 )
 
-
-# Register API routers
-app.include_router(auth.router)
-app.include_router(users.router)
-app.include_router(campuses.router)
-
-
-# Configure CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -40,10 +32,13 @@ def home():
         "message": "Campus Pulse Backend is running"
     }
 
-
-# Health check endpoint
 @app.get("/health")
 def health_check():
     return {
         "status": "healthy"
     }
+
+# Register Member 4 routes
+app.include_router(moderation_router)
+app.include_router(escalation_router)
+app.include_router(admin_router)
