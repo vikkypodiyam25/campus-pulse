@@ -8,9 +8,3 @@ class ModerationSchema(BaseModel):
     actor_id: int
     action: Literal["approve", "reject"]
     reason: str | None = None
-
-
-class EscalationSchema(BaseModel):
-    report_id: int
-    reason: str
-    status: str
