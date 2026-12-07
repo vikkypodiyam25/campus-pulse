@@ -1,0 +1,20 @@
+from datetime import datetime
+from pydantic import BaseModel, ConfigDict, Field
+
+# Student comment submit karega
+class CommentCreate(BaseModel):
+    body: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="Comment text"
+    )
+
+# API comment return karegi
+class CommentResponse(BaseModel):
+    id: int
+    issue_id: int
+    user_id: int
+    body: str
+    created_at: datetime
+    updated_at: datetime
+    model_config = ConfigDict(from_attributes=True)
