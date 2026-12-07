@@ -1,0 +1,16 @@
+# Environment secrets
+**/.env
+**/.env.*
+
+# Python virtual environments
+**/venv/
+
+# Python cache
+**/__pycache__/
+**/.pytest_cache/
+*.py[cod]
+
+# Backup files
+*.save
+*.bak
+**/alembic_backup/
