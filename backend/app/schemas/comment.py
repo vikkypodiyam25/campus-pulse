@@ -9,6 +9,14 @@ class CommentCreate(BaseModel):
         description="Comment text"
     )
 
+
+class CommentUpdate(BaseModel):
+    body: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="Updated comment text",
+    )
+
 # API comment return karegi
 class CommentResponse(BaseModel):
     id: int

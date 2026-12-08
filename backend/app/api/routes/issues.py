@@ -1,7 +1,7 @@
 """Issue HTTP endpoints. Sirf HTTP layer: validation schemas mein, rules services mein."""
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user, get_db
@@ -75,6 +75,13 @@ def get_issue(issue_id: int, db: Session = Depends(get_db), user=Depends(get_cur
 def update_issue(issue_id: int, data: IssueUpdate, db: Session = Depends(get_db),
                  user=Depends(get_current_user)):
     return issue_service.update_issue(db, issue_id, data, user)
+
+
+@router.delete("/{issue_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_issue(issue_id: int, db: Session = Depends(get_db),
+                 user=Depends(get_current_user)):
+    issue_service.delete_issue(db, issue_id, user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.patch("/{issue_id}/status", response_model=IssueRead)

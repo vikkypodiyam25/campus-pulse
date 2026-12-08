@@ -153,6 +153,20 @@ def update_issue(db, issue_id: int, data: IssueUpdate, user) -> IssueRead:
     return serialize_issue(crud.get_issue(db, issue.id), user)
 
 
+def delete_issue(db, issue_id: int, user) -> None:
+    issue = get_visible_issue(db, issue_id, user)
+    if issue.creator_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the creator can delete this issue")
+    if issue.status != IssueStatus.OPEN:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only open issues can be deleted")
+    try:
+        crud.delete_issue(db, issue)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
 def change_status(db, issue_id: int, data: StatusUpdate, user) -> IssueRead:
     issue = get_visible_issue(db, issue_id, user)
     if not _can_manage(user, issue):

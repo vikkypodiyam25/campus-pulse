@@ -34,6 +34,18 @@ def get_comment_by_id(
     return db.scalar(statement)
 
 
+def update_comment(db: Session, comment: Comment, body: str) -> Comment:
+    comment.body = body
+    db.commit()
+    db.refresh(comment)
+    return comment
+
+
+def delete_comment(db: Session, comment: Comment) -> None:
+    db.delete(comment)
+    db.commit()
+
+
 def get_comments_by_issue(
     db: Session,
     issue_id: int,

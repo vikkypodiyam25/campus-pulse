@@ -98,6 +98,11 @@ def update_issue_fields(db: Session, issue: Issue, fields: dict) -> Issue:
     return issue
 
 
+def delete_issue(db: Session, issue: Issue) -> None:
+    db.delete(issue)
+    db.flush()
+
+
 def list_history(db: Session, issue_id: int) -> List[StatusHistory]:
     return (
         db.query(StatusHistory).filter(StatusHistory.issue_id == issue_id)
