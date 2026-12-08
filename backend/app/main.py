@@ -1,10 +1,8 @@
-
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 # Import authentication and users routes
-from app.api.routes import auth, users, campuses
+from app.api.routes import auth, users, campuses, upvotes, comments, reports
 
 # Create FastAPI application
 app = FastAPI(
@@ -18,6 +16,9 @@ app = FastAPI(
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(campuses.router)
+app.include_router(upvotes.router)
+app.include_router(comments.router)
+app.include_router(reports.router)
 
 
 # Configure CORS

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Student issue ya comment report karega
 class AbuseReportCreate(BaseModel):
@@ -17,6 +17,22 @@ class AbuseReportCreate(BaseModel):
         default=None,
         max_length=1000
     )
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("Reason must contain at least 3 characters")
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
 
     @model_validator(mode="after")
     def validate_report_target(self):
@@ -50,12 +66,9 @@ class ReportFilter(BaseModel):
 
     @model_validator(mode="after")
     def validate_date_range(self):
-        if (
-            self.start_date is not None
-            and self.end_date is not None
-            and self.start_date > self.end_date
-        ):
-            raise ValueError("start_date cannot be after end_date.")
+        if self.start_date is not None and self.end_date is not None:
+            if self.start_date > self.end_date:
+                raise ValueError("start_date cannot be after end_date.")
 
         return self
 

@@ -10,21 +10,27 @@ from app.core.config import settings
 from app.db.database import Base
 
 # Import models so Alembic can detect their tables
-from app.models import User, Campus
+from app.models import User, Campus, Upvote, Comment, AbuseReport
 
 
 # Alembic configuration
 config = context.config
 
-# Connect SQLAlchemy models metadata
+# this is the Alembic Config object, which provides
+# access to the values within the .ini file in use.
+
+fileConfig(config.config_file_name)
+
+# add your model's MetaData object here
+# for 'autogenerate' support
 target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
-    """Run migrations without creating a database connection."""
-
+    """Run migrations in 'offline' mode."""
+    url = settings.DATABASE_URL
     context.configure(
-        url=settings.DATABASE_URL,
+        url=url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -35,8 +41,7 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    """Run migrations using a live database connection."""
-
+    """Run migrations in 'online' mode."""
     connectable = create_engine(
         settings.DATABASE_URL,
         poolclass=pool.NullPool,
@@ -50,8 +55,6 @@ def run_migrations_online() -> None:
 
         with context.begin_transaction():
             context.run_migrations()
-
-    connectable.dispose()
 
 
 if context.is_offline_mode():

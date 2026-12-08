@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import Column, Integer, Table, create_engine, text
 from sqlalchemy.orm import sessionmaker
 from fastapi.testclient import TestClient
 
@@ -16,6 +16,8 @@ TEST_DATABASE_URL = settings.DATABASE_URL.replace(
 
 test_engine = create_engine(TEST_DATABASE_URL)
 
+Table("issues", Base.metadata, Column("id", Integer, primary_key=True))
+
 TestingSessionLocal = sessionmaker(
     bind=test_engine,
     autoflush=False,
@@ -25,9 +27,20 @@ TestingSessionLocal = sessionmaker(
 
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_database():
+    with test_engine.begin() as connection:
+        connection.execute(text("CREATE TABLE IF NOT EXISTS issues (id INTEGER PRIMARY KEY)"))
+
     Base.metadata.create_all(bind=test_engine)
+
     yield
+
     Base.metadata.drop_all(bind=test_engine)
+    with test_engine.begin() as connection:
+        dialect = test_engine.dialect.name
+        if dialect == "sqlite":
+            connection.execute(text("DROP TABLE IF EXISTS issues"))
+        else:
+            connection.execute(text("DROP TABLE IF EXISTS issues CASCADE"))
 
 
 @pytest.fixture
@@ -36,6 +49,12 @@ def db():
     try:
         yield database
     finally:
+        database.rollback()
+        for table in reversed(Base.metadata.sorted_tables):
+            if table.name != "issues":
+                database.execute(table.delete())
+        database.execute(text("DELETE FROM issues"))
+        database.commit()
         database.close()
 
 
