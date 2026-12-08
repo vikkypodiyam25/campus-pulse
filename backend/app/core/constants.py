@@ -7,7 +7,6 @@ ROLES = [
 
 ISSUE_STATUSES = [
     "open",
-    "acknowledged",
     "in_progress",
     "resolved",
     "closed",
@@ -30,7 +29,6 @@ class Role:
 
 class IssueStatus:
     OPEN = "open"
-    ACKNOWLEDGED = "acknowledged"
     IN_PROGRESS = "in_progress"
     RESOLVED = "resolved"
     CLOSED = "closed"
@@ -44,3 +42,10 @@ class Priority:
     HIGH = "high"
     CRITICAL = "critical"
     ALL = tuple(ISSUE_PRIORITIES)
+
+
+class ReportStatus:
+    PENDING = "pending"
+    REVIEWED = "reviewed"
+    DISMISSED = "dismissed"
+    ALL = (PENDING, REVIEWED, DISMISSED)

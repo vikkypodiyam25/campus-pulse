@@ -11,6 +11,14 @@ from app.db.database import Base
 
 # Import models so Alembic can detect their tables
 from app.models import User, Campus
+from app.models.category import Category
+from app.models.issue import Issue
+from app.models.status_history import StatusHistory
+from app.models.upvote import Upvote
+from app.models.comment import Comment
+from app.models.abuse_report import AbuseReport
+from app.models.moderation import Moderation
+from app.models.reveal_log import RevealLog
 
 
 # Alembic configuration

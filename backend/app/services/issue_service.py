@@ -141,7 +141,7 @@ def update_issue(db, issue_id: int, data: IssueUpdate, user) -> IssueRead:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the creator can edit this issue")
     if issue.status != IssueStatus.OPEN:
         raise HTTPException(status.HTTP_409_CONFLICT, "Only open issues can be edited")
-    fields = data.model_dump(exclude_none=True)
+    fields = data.model_dump(exclude_unset=True)
     if not fields:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Nothing to update")
     try:

@@ -1,18 +1,17 @@
 
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes.auth import router as auth_router
 from app.api.routes.campuses import router as campuses_router
 from app.api.routes.issues import router as issues_router
+from app.api.routes.comments import router as comments_router
+from app.api.routes.reports import router as reports_router
+from app.api.routes.upvotes import router as upvotes_router
+from app.api.routes.users import router as users_router
 from app.api.routes.moderation import router as moderation_router
 from app.api.routes.escalations import router as escalation_router
 from app.api.routes.admin import router as admin_router
-from app.api.routes.users import router as users_router
-from app.routes.comments import router as comments_router
-from app.routes.reports import router as reports_router
-from app.routes.upvotes import router as upvotes_router
 
 app = FastAPI(
     title="Campus Pulse API",
@@ -32,12 +31,12 @@ app.add_middleware(
 )
 
 
-# Root endpoint
 @app.get("/")
 def home():
     return {
         "message": "Campus Pulse Backend is running"
     }
+
 
 @app.get("/health")
 def health_check():
@@ -45,13 +44,13 @@ def health_check():
         "status": "healthy"
     }
 
-# Register API routers
+
 app.include_router(auth_router)
 app.include_router(campuses_router)
 app.include_router(issues_router)
 app.include_router(comments_router)
-app.include_router(upvotes_router)
 app.include_router(reports_router)
+app.include_router(upvotes_router)
 app.include_router(users_router)
 app.include_router(moderation_router)
 app.include_router(escalation_router)

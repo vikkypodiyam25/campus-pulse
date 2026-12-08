@@ -2,6 +2,7 @@ from datetime import datetime
 from sqlalchemy import (Integer, String, Text, ForeignKey, DateTime, CheckConstraint,func)
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db.database import Base
+from app.core.constants import ReportStatus
 
 class AbuseReport(Base):
     __tablename__ = "abuse_reports"
@@ -45,7 +46,7 @@ class AbuseReport(Base):
 
     status: Mapped[str] = mapped_column(
         String(20),
-        default="pending",
+        default=ReportStatus.PENDING,
         nullable=False,
         index=True
     )

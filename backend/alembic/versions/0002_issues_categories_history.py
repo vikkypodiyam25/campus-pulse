@@ -6,14 +6,13 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0002_issues"
-down_revision = "0001_users_campuses"  # <-- Member 1 ki migration ka id yahan daalo
+down_revision = "36d643154208"
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
-    op.create_table(
-        "categories",
+    op.create_table("categories",
         sa.Column("id", sa.Integer(), primary_key=True),
         sa.Column("name", sa.String(80), nullable=False, unique=True),
         sa.Column("description", sa.String(255), nullable=True),
@@ -53,8 +52,73 @@ def upgrade() -> None:
     )
     op.create_index("ix_status_history_issue_id", "status_history", ["issue_id"])
 
+    op.create_table("comments",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("issue_id", sa.Integer(), sa.ForeignKey("issues.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("user_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("body", sa.Text(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    )
+    op.create_index("ix_comments_id", "comments", ["id"])
+    op.create_index("ix_comments_issue_id", "comments", ["issue_id"])
+    op.create_index("ix_comments_user_id", "comments", ["user_id"])
+
+    op.create_table("upvotes",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("user_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("issue_id", sa.Integer(), sa.ForeignKey("issues.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.UniqueConstraint("user_id", "issue_id", name="uq_user_issue_upvote"),
+    )
+    op.create_index("ix_upvotes_id", "upvotes", ["id"])
+
+    op.create_table("abuse_reports",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("reporter_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("issue_id", sa.Integer(), sa.ForeignKey("issues.id", ondelete="CASCADE"), nullable=True),
+        sa.Column("comment_id", sa.Integer(), sa.ForeignKey("comments.id", ondelete="CASCADE"), nullable=True),
+        sa.Column("reason", sa.String(100), nullable=False),
+        sa.Column("description", sa.Text(), nullable=True),
+        sa.Column("status", sa.String(20), nullable=False, server_default="pending"),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column("reviewed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.CheckConstraint("(issue_id IS NOT NULL AND comment_id IS NULL) OR (issue_id IS NULL AND comment_id IS NOT NULL)", name="ck_abuse_report_one_target"),
+    )
+    for col in ("reporter_id", "issue_id", "comment_id", "status"):
+        op.create_index(f"ix_abuse_reports_{col}", "abuse_reports", [col])
+
+    op.create_table("moderation",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("report_id", sa.Integer(), sa.ForeignKey("abuse_reports.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("actor_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("action", sa.String(), nullable=False),
+        sa.Column("reason", sa.Text(), nullable=True),
+    )
+    op.create_index("ix_moderation_id", "moderation", ["id"])
+
+    op.create_table("reveal_logs",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("issue_id", sa.Integer(), sa.ForeignKey("issues.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("revealed_by_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("reason", sa.Text(), nullable=True),
+    )
+    op.create_index("ix_reveal_logs_id", "reveal_logs", ["id"])
+
 
 def downgrade() -> None:
+    op.drop_index("ix_reveal_logs_id", table_name="reveal_logs")
+    op.drop_table("reveal_logs")
+    op.drop_index("ix_moderation_id", table_name="moderation")
+    op.drop_table("moderation")
+    for col in ("status", "comment_id", "issue_id", "reporter_id"):
+        op.drop_index(f"ix_abuse_reports_{col}", table_name="abuse_reports")
+    op.drop_table("abuse_reports")
+    op.drop_index("ix_upvotes_id", table_name="upvotes")
+    op.drop_table("upvotes")
+    for col in ("user_id", "issue_id", "id"):
+        op.drop_index(f"ix_comments_{col}", table_name="comments")
+    op.drop_table("comments")
     op.drop_index("ix_status_history_issue_id", table_name="status_history")
     op.drop_table("status_history")
     for col in ("priority", "status", "creator_id", "campus_id", "category_id"):
