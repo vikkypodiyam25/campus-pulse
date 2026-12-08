@@ -1,38 +1,42 @@
 from fastapi import HTTPException
-from sqlalchemy import func, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import func
 from sqlalchemy.orm import Session
+
 from app.models.abuse_report import AbuseReport
 from app.models.campus import Campus
+from app.models.comment import Comment
+from app.models.issue import Issue
 from app.models.user import User
 from app.schemas.report import AbuseReportCreate, ReportFilter
 
-def ensure_issue_exists(db: Session, issue_id: int) -> None:
-    try:
-        exists = db.scalar(
-            text("SELECT 1 FROM issues WHERE id = :target_id"),
-            {"target_id": issue_id},
-        )
-    except SQLAlchemyError:
-        exists = None
-    if exists is None:
-        raise ValueError("Issue not found")
 
-
-def ensure_comment_exists(db: Session, comment_id: int) -> None:
-    exists = db.scalar(
-        text("SELECT 1 FROM comments WHERE id = :target_id"),
-        {"target_id": comment_id},
-    )
-    if exists is None:
-        raise ValueError("Comment not found")
-
-
-def create_abuse_report(db: Session, reporter_id: int, report_data: AbuseReportCreate):
+def create_abuse_report(
+    db: Session,
+    reporter_id: int,
+    report_data: AbuseReportCreate,
+    reporter: User | None = None,
+):
     if report_data.issue_id is not None:
-        ensure_issue_exists(db, report_data.issue_id)
+        target = db.query(Issue).filter(Issue.id == report_data.issue_id).first()
+        if target is None:
+            raise HTTPException(status_code=404, detail="Issue not found")
+        if (
+            reporter is not None
+            and target.campus_id != reporter.campus_id
+            and reporter.role != "org_admin"
+        ):
+            raise HTTPException(status_code=404, detail="Issue not found")
     else:
-        ensure_comment_exists(db, report_data.comment_id)
+        target = db.query(Comment).filter(Comment.id == report_data.comment_id).first()
+        if target is None:
+            raise HTTPException(status_code=404, detail="Comment not found")
+        comment_issue = db.query(Issue).filter(Issue.id == target.issue_id).first()
+        if comment_issue is None or (
+            reporter is not None
+            and comment_issue.campus_id != reporter.campus_id
+            and reporter.role != "org_admin"
+        ):
+            raise HTTPException(status_code=404, detail="Comment not found")
 
     new_report = AbuseReport(
         reporter_id=reporter_id,
@@ -42,10 +46,13 @@ def create_abuse_report(db: Session, reporter_id: int, report_data: AbuseReportC
         description=report_data.description,
         status="pending",
     )
-
-    db.add(new_report)
-    db.commit()
-    db.refresh(new_report)
+    try:
+        db.add(new_report)
+        db.commit()
+        db.refresh(new_report)
+    except Exception:
+        db.rollback()
+        raise
     return new_report
 
 
@@ -55,24 +62,19 @@ def _scoped_report_query(db: Session, current_user: User):
         AbuseReport.reporter_id == User.id,
     ).outerjoin(Campus, User.campus_id == Campus.id)
 
-    role = current_user.role
-
-    if role == "student":
+    if current_user.role == "student":
         return query.filter(AbuseReport.reporter_id == current_user.id)
-
-    if role == "campus_admin":
+    if current_user.role == "campus_admin":
         if current_user.campus_id is None:
             raise HTTPException(status_code=403, detail="Campus scope is required")
         return query.filter(User.campus_id == current_user.campus_id)
-
-    if role == "org_admin":
+    if current_user.role == "org_admin":
         if current_user.campus_id is None:
             raise HTTPException(status_code=403, detail="Organization scope is required")
         campus = db.query(Campus).filter(Campus.id == current_user.campus_id).first()
         if campus is None or campus.organization is None:
             raise HTTPException(status_code=403, detail="Organization scope is required")
         return query.filter(Campus.organization == campus.organization)
-
     raise HTTPException(status_code=403, detail="Not authorized to view abuse reports")
 
 
@@ -91,11 +93,8 @@ def apply_report_filters(query, report_filter: ReportFilter):
 def validate_admin_campus_scope(db: Session, current_user: User, campus_id: int | None):
     if campus_id is None:
         return
-
-    if current_user.role == "campus_admin":
-        if current_user.campus_id != campus_id:
-            raise HTTPException(status_code=403, detail="Campus outside your scope")
-
+    if current_user.role == "campus_admin" and current_user.campus_id != campus_id:
+        raise HTTPException(status_code=403, detail="Campus outside your scope")
     if current_user.role == "org_admin":
         if current_user.campus_id is None:
             raise HTTPException(status_code=403, detail="Organization scope is required")
@@ -118,23 +117,19 @@ def list_abuse_reports(
     limit: int = 20,
 ):
     validate_admin_campus_scope(db, current_user, report_filter.campus_id)
-    query = _scoped_report_query(db, current_user)
-    query = apply_report_filters(query, report_filter)
+    query = apply_report_filters(_scoped_report_query(db, current_user), report_filter)
     return query.order_by(AbuseReport.created_at.desc()).offset(skip).limit(limit).all()
 
 
 def get_report_analytics(db: Session, current_user: User, report_filter: ReportFilter):
     validate_admin_campus_scope(db, current_user, report_filter.campus_id)
-    query = _scoped_report_query(db, current_user)
-    query = apply_report_filters(query, report_filter)
-
+    query = apply_report_filters(_scoped_report_query(db, current_user), report_filter)
     rows = query.with_entities(
         func.count(AbuseReport.id).label("total"),
         func.count().filter(AbuseReport.status == "pending").label("pending"),
         func.count().filter(AbuseReport.status == "reviewed").label("reviewed"),
         func.count().filter(AbuseReport.status == "dismissed").label("dismissed"),
     ).one()
-
     return {
         "total_reports": rows.total,
         "pending_reports": rows.pending,

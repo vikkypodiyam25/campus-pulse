@@ -7,6 +7,7 @@ Campus Pulse is a campus issue reporting and tracking project with a static HTML
 - `frontend/`: entry, login, and registration pages, role pages, styles, and scripts.
 - `backend/app/`: FastAPI application, API, core settings/security, database, models, schemas, and services.
 - `backend/tests/`: backend test suite.
+- `docs/TEAM_TASKS.md`: 4-member work split, responsibilities, handoffs, and suggested implementation order.
 
 ## Run the backend
 

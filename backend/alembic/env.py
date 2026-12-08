@@ -10,7 +10,18 @@ from app.core.config import settings
 from app.db.database import Base
 
 # Import models so Alembic can detect their tables
-from app.models import User, Campus, Upvote, Comment, AbuseReport
+from app.models import (
+    AbuseReport,
+    Campus,
+    Category,
+    Comment,
+    Issue,
+    Moderation,
+    RevealLog,
+    StatusHistory,
+    Upvote,
+    User,
+)
 
 
 # Alembic configuration

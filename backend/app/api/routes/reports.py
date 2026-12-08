@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
@@ -26,10 +26,7 @@ def submit_abuse_report(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    try:
-        return create_abuse_report(db, current_user.id, report_data)
-    except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error))
+    return create_abuse_report(db, current_user.id, report_data, reporter=current_user)
 
 
 @router.get("/", response_model=list[AbuseReportResponse])
