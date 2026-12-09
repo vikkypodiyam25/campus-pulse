@@ -38,7 +38,7 @@ def create_category(db: Session, name: str, description: Optional[str]) -> Categ
 
 # ---------- issues ----------
 def create_issue(db: Session, *, title: str, description: str, category_id: int,
-                 campus_id: int, creator_id: int, is_anonymous: bool, priority: str) -> Issue:
+                 campus_id: Optional[int], creator_id: int, is_anonymous: bool, priority: str) -> Issue:
     issue = Issue(
         title=title, description=description, category_id=category_id,
         campus_id=campus_id, creator_id=creator_id, is_anonymous=is_anonymous,

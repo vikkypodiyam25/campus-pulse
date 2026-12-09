@@ -98,7 +98,7 @@ class IssueRead(BaseModel):
     description: str
     category_id: int
     category_name: Optional[str] = None
-    campus_id: int
+    campus_id: Optional[int] = None
     creator_id: Optional[int] = None  # anonymous issue par owner ke alawa None
     status: str
     priority: str

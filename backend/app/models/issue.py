@@ -25,7 +25,8 @@ class Issue(Base):
     title = Column(String(150), nullable=False)
     description = Column(Text, nullable=False)
     category_id = Column(Integer, ForeignKey("categories.id"), nullable=False, index=True)
-    campus_id = Column(Integer, ForeignKey("campuses.id"), nullable=False, index=True)
+    # None means the creator has saved this report privately before choosing a campus.
+    campus_id = Column(Integer, ForeignKey("campuses.id"), nullable=True, index=True)
     creator_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     status = Column(String(20), nullable=False, default=IssueStatus.OPEN, index=True)
     priority = Column(String(20), nullable=False, default=Priority.LOW, index=True)

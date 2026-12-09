@@ -1,22 +1,40 @@
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
-from types import SimpleNamespace
 
 from app.api.dependencies import get_current_user
 from app.db.database import Base, get_db
 from app.main import app
-from app.models import abuse_report, campus, category, comment, issue, moderation, reveal_log, status_history, upvote, user
+from app.core.config import settings
+
+# Import all model modules so Base.metadata contains every table.
+from app.models import user, campus, upvote, comment, abuse_report, issue, category
 
 
-test_engine = create_engine(
-    "sqlite://",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
+TEST_DATABASE_URL = settings.DATABASE_URL.replace(
+    "/campus_pulse",
+    "/campus_pulse_test"
 )
-TestingSessionLocal = sessionmaker(bind=test_engine, autoflush=False, autocommit=False)
+
+# Create the test database when it does not exist yet.
+maintenance_url = settings.DATABASE_URL.rsplit("/", 1)[0] + "/postgres"
+maintenance_engine = create_engine(maintenance_url, isolation_level="AUTOCOMMIT")
+with maintenance_engine.connect() as maintenance_connection:
+    database_exists = maintenance_connection.execute(
+        text("SELECT 1 FROM pg_database WHERE datname = 'campus_pulse_test'")
+    ).scalar()
+    if not database_exists:
+        maintenance_connection.execute(text("CREATE DATABASE campus_pulse_test"))
+maintenance_engine.dispose()
+
+test_engine = create_engine(TEST_DATABASE_URL)
+
+TestingSessionLocal = sessionmaker(
+    bind=test_engine,
+    autoflush=False,
+    autocommit=False
+)
 
 
 @pytest.fixture
@@ -36,9 +54,6 @@ def client(db):
     def override_get_db():
         yield db
 
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
-        id=1, role="org_admin", campus_id=None, is_active=True
-    )
     app.dependency_overrides[get_db] = override_get_db
 
     with TestClient(app) as test_client:

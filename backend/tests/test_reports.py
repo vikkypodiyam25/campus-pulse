@@ -3,6 +3,8 @@ from sqlalchemy import text
 
 from app.api.dependencies import get_current_user
 from app.models.campus import Campus
+from app.models.category import Category
+from app.models.issue import Issue
 from app.models.user import User
 
 
@@ -25,10 +27,22 @@ def report_student(db):
 
 
 @pytest.fixture
-def report_issue(db):
-    db.execute(text("INSERT INTO issues (id) VALUES (301) ON CONFLICT (id) DO NOTHING"))
+def report_issue(db, report_student):
+    category = Category(name="Report Test Category")
+    db.add(category)
+    db.flush()
+    issue = Issue(
+        id=301,
+        title="Report test issue",
+        description="Issue used for report tests",
+        category_id=category.id,
+        campus_id=report_student.campus_id,
+        creator_id=report_student.id,
+    )
+    db.add(issue)
     db.commit()
-    return 301
+    db.refresh(issue)
+    return issue.id
 
 
 def authenticate(app, user):

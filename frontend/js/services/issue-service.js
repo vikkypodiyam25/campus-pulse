@@ -21,6 +21,7 @@ export function listMyIssues(params = {}) {
 export const getIssue = (id) => apiRequest(`/issues/${id}`);
 export const listCategories = () => apiRequest("/issues/categories");
 export const createIssue = (data) => apiRequest("/issues", { method: "POST", body: data });
+export const updateIssue = (id, data) => apiRequest(`/issues/${id}`, { method: "PATCH", body: data });
 export const listComments = (id) => apiRequest(`/issues/${id}/comments`);
 export const addComment = (id, body) => apiRequest(`/issues/${id}/comments`, { method: "POST", body: { body } });
 export const getVoteStatus = (id) => apiRequest(`/issues/${id}/upvote`);

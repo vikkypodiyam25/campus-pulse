@@ -25,7 +25,11 @@ def _is_org_admin(user) -> bool:
 
 
 def _can_see(user, issue: Issue) -> bool:
-    return _is_org_admin(user) or issue.campus_id == user.campus_id
+    if _is_org_admin(user):
+        return True
+    if issue.campus_id is None:
+        return issue.creator_id == user.id
+    return user.campus_id is not None and issue.campus_id == user.campus_id
 
 
 def _can_manage(user, issue: Issue) -> bool:
@@ -77,16 +81,15 @@ def create_issue(db, data: IssueCreate, user) -> IssueRead:
     category = crud.get_category(db, data.category_id)
     if category is None or not category.is_active:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid or inactive category")
-    if user.campus_id is None:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your account is not linked to a campus")
-
     priority = priority_service.calculate_priority(
         upvote_count=0, age_days=0, category_name=category.name
     )
     try:
         issue = crud.create_issue(
             db, title=data.title, description=data.description,
-            category_id=category.id, campus_id=user.campus_id,  # campus user se, client se nahi
+            # Unlinked students can save private drafts; campus scope always comes from
+            # the authenticated account and is never accepted from the client.
+            category_id=category.id, campus_id=user.campus_id,
             creator_id=user.id, is_anonymous=data.is_anonymous, priority=priority,
         )
         workflow_service.record_initial_status(db, issue, user.id)
@@ -116,11 +119,15 @@ def list_issues(
     # Campus scope DB query mein lagta hai: org admin => koi bhi campus, baaki => apna
     if _is_org_admin(user):
         scope_campus = campus_id
+        creator_scope = user.id if mine else None
     else:
         scope_campus = user.campus_id
+        # With no campus, the campus filter is intentionally absent at the SQL layer;
+        # explicitly restrict the result to this student's own private drafts.
+        creator_scope = user.id if mine or user.campus_id is None else None
 
     items, total = crud.list_issues(
-        db, campus_id=scope_campus, creator_id=user.id if mine else None,
+        db, campus_id=scope_campus, creator_id=creator_scope,
         status=status_filter, priority=priority, category_id=category_id,
         search=(search or "").strip() or None, sort=sort, page=page, page_size=page_size,
     )

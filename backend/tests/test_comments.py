@@ -1,8 +1,9 @@
 import pytest
-from sqlalchemy import text
 
 from app.api.dependencies import get_current_user
 from app.models.campus import Campus
+from app.models.category import Category
+from app.models.issue import Issue
 from app.models.user import User
 
 
@@ -25,10 +26,22 @@ def comment_user(db):
 
 
 @pytest.fixture
-def comment_issue(db):
-    db.execute(text("INSERT INTO issues (id) VALUES (201) ON CONFLICT (id) DO NOTHING"))
+def comment_issue(db, comment_user):
+    category = Category(name="Comment Test Category")
+    db.add(category)
+    db.flush()
+    issue = Issue(
+        id=201,
+        title="Comment test issue",
+        description="Issue used for comment tests",
+        category_id=category.id,
+        campus_id=comment_user.campus_id,
+        creator_id=comment_user.id,
+    )
+    db.add(issue)
     db.commit()
-    return 201
+    db.refresh(issue)
+    return issue.id
 
 
 def authenticate(app, user):

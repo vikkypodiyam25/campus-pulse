@@ -3,6 +3,8 @@ from sqlalchemy import text
 
 from app.api.dependencies import get_current_user
 from app.models.campus import Campus
+from app.models.category import Category
+from app.models.issue import Issue
 from app.models.user import User
 
 
@@ -25,10 +27,22 @@ def upvote_user(db):
 
 
 @pytest.fixture
-def issue(db):
-    db.execute(text("INSERT INTO issues (id) VALUES (101) ON CONFLICT (id) DO NOTHING"))
+def issue(db, upvote_user):
+    category = Category(name="Upvote Test Category")
+    db.add(category)
+    db.flush()
+    issue = Issue(
+        id=101,
+        title="Upvote test issue",
+        description="Issue used for upvote tests",
+        category_id=category.id,
+        campus_id=upvote_user.campus_id,
+        creator_id=upvote_user.id,
+    )
+    db.add(issue)
     db.commit()
-    return 101
+    db.refresh(issue)
+    return issue.id
 
 
 def authenticate(app, user):

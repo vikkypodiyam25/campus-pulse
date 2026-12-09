@@ -24,7 +24,8 @@ def submit_abuse_report(
         report = create_abuse_report(
             db=db,
             reporter_id=current_user.id,
-            report_data=report_data
+            report_data=report_data,
+            reporter=current_user,
         )
         return report
 

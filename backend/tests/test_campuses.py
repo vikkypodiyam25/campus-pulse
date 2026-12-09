@@ -1,3 +1,19 @@
+from types import SimpleNamespace
+
+import pytest
+
+from app.api.dependencies import get_current_user
+
+
+@pytest.fixture(autouse=True)
+def authenticate_org_admin(client):
+    client.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=1,
+        role="org_admin",
+        campus_id=None,
+        is_active=True,
+    )
+
 
 def test_create_campus(client):
     response = client.post(
