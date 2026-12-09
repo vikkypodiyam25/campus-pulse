@@ -1,5 +1,7 @@
 import { getProfile, login, logout, register } from "./services/auth-service.js";
-import { listCampuses } from "./services/campus-service.js";
+import { PROFILE_KEY, TOKEN_KEY } from "./config/api-config.js";
+import { createCampus, listCampuses, updateCampus } from "./services/campus-service.js";
+import { escalateReport, listReports, reviewReport } from "./services/report-service.js";
 import { apiRequest } from "./services/api.js";
 import {
   addComment,
@@ -12,6 +14,7 @@ import {
   listIssues,
   listMyIssues,
   reportIssue,
+  updateIssue,
   updateIssuePriority,
   updateIssueStatus,
   voteIssue,
@@ -19,7 +22,18 @@ import {
 
 const app = document.querySelector("#app");
 const page = document.body.dataset.page || "landing";
-const statuses = ["open", "acknowledged", "in_progress", "resolved", "closed", "merged"];
+const statuses = ["open", "in_progress", "resolved", "closed", "merged"];
+const statusTransitions = {
+  open: ["in_progress", "closed"],
+  in_progress: ["open", "resolved"],
+  resolved: ["in_progress", "closed"],
+  closed: [],
+  merged: [],
+};
+
+function allowedStatusOptions(current) {
+  return [current, ...(statusTransitions[current] || [])];
+}
 const priorities = ["low", "medium", "high", "critical"];
 const roleNames = { student: "Student", campus_admin: "Campus admin", org_admin: "Organization admin" };
 
@@ -82,9 +96,13 @@ function siteHeader(profile) {
         ["/pages/campus-admin/manage-issues.html", "Manage issues"],
         ["/pages/org-admin/manage-campuses.html", "Campuses"],
       ];
+  const issuePath = profile.role === "student"
+    ? (profile.campus_id ? "/pages/student/all-issues.html" : "/pages/student/my-issues.html")
+    : profile.role === "campus_admin" ? "/pages/campus-admin/issue-queue.html" : "/pages/campus-admin/manage-issues.html";
   return `<header class="topbar">
     <a class="brand" href="/"><span class="brand-mark">cp</span><span>campus<span class="brand-light">pulse</span></span></a>
     <nav class="top-links" aria-label="Main navigation">${links.map(([href, label]) => `<a href="${href}">${label}</a>`).join("")}</nav>
+    <form class="top-search" data-form="global-search" role="search" data-issue-path="${issuePath}"><label class="sr-only" for="global-issue-search">Search campus issues</label><input id="global-issue-search" name="search" type="search" placeholder="Search campus issues"><button type="submit" aria-label="Search issues">&#8981;</button></form>
     <div class="top-account"><span class="avatar">${escapeHtml((profile.name || "U").slice(0, 1).toUpperCase())}</span><span class="account-name">${escapeHtml(profile.name)}</span><button class="button button-quiet button-small" data-action="logout">Log out</button></div>
   </header>`;
 }
@@ -109,7 +127,6 @@ function siteSidebar(profile, active) {
         ["/pages/org-admin/dashboard.html", "Overview", "⌂"],
         ["/pages/campus-admin/manage-issues.html", "Manage issues", "◉"],
         ["/pages/org-admin/manage-campuses.html", "Campuses", "⌂"],
-        ["/pages/org-admin/manage-users.html", "Users", "○"],
         ["/pages/org-admin/campus-analytics.html", "Analytics", "▥"],
         ["/pages/org-admin/escalations.html", "Escalations", "↗"],
         ["/pages/org-admin/moderation.html", "Moderation", "⚑"],
@@ -129,12 +146,15 @@ function pageHeading(eyebrow, title, description, action = "") {
 
 function issueCard(issue, isAdmin = false) {
   const excerpt = (issue.description || "").slice(0, 150);
+  const isPrivateDraft = issue.campus_id == null;
+  const statusChoices = allowedStatusOptions(issue.status);
+  const canUpdateStatus = statusChoices.length > 1;
   return `<article class="issue-card">
-    <div class="issue-card-top">${statusPill(issue.status)}${priorityPill(issue.priority)}</div>
+    <div class="issue-card-top">${isPrivateDraft ? `<span class="pill">Private draft</span>` : statusPill(issue.status)}${priorityPill(issue.priority)}</div>
     <a class="issue-title" href="/pages/student/issue-details.html?id=${encodeURIComponent(issue.id)}">${escapeHtml(issue.title)}</a>
     <p class="issue-excerpt">${escapeHtml(excerpt)}${issue.description?.length > 150 ? "…" : ""}</p>
     <div class="issue-meta"><span>${escapeHtml(issue.category_name || `Category ${issue.category_id}`)}</span><span>${date(issue.created_at)}</span></div>
-    ${isAdmin ? `<form class="inline-update" data-form="issue-status" data-issue-id="${escapeHtml(issue.id)}"><label class="sr-only" for="status-${escapeHtml(issue.id)}">Change issue status</label><select id="status-${escapeHtml(issue.id)}" name="new_status">${optionList(statuses, issue.status)}</select><input name="note" aria-label="Update note (optional)" placeholder="Add a note"><button class="button button-small" type="submit">Update status</button></form>` : ""}
+    ${isAdmin ? `<form class="inline-update" data-form="issue-status" data-issue-id="${escapeHtml(issue.id)}" data-current-status="${escapeHtml(issue.status)}"><label class="sr-only" for="status-${escapeHtml(issue.id)}">Change issue status</label><select id="status-${escapeHtml(issue.id)}" name="new_status" ${canUpdateStatus ? "" : "disabled"}>${optionList(statusChoices, issue.status)}</select><input name="note" aria-label="Update note" placeholder="Note (required to close an open issue)" ${canUpdateStatus ? "" : "disabled"}><button class="button button-small" type="submit" ${canUpdateStatus ? "" : "disabled"}>${canUpdateStatus ? "Update status" : "No further changes"}</button></form>` : ""}
   </article>`;
 }
 
@@ -144,44 +164,174 @@ function issueGrid(items, isAdmin = false) {
 }
 
 function renderLanding() {
-  app.innerHTML = `<header class="landing-nav"><a class="brand" href="/"><span class="brand-mark">cp</span><span>campus<span class="brand-light">pulse</span></span></a><div class="landing-links"><a href="/login.html">Log in</a><a class="button button-dark" href="/register.html">Join your campus <span aria-hidden="true">↗</span></a></div></header>
-    <main class="landing-main"><section class="hero"><div class="hero-copy"><span class="hero-tag"><span class="tag-dot"></span> A better campus starts with a voice</span><h1>Make campus<br>better, <span>together.</span></h1><p>Spot something that needs fixing? Report it, rally your community, and see what happens next.</p><div class="hero-actions"><a class="button button-dark button-large" href="/register.html">Get started <span aria-hidden="true">↗</span></a><a class="button button-outline button-large" href="/login.html">I already have an account</a></div><div class="trust-row"><span class="trust-avatars"><i>J</i><i>A</i><i>M</i><i>+</i></span><span>Built for the people who make campus home.</span></div></div><div class="hero-art" aria-label="Campus Pulse community illustration"><div class="art-sun"></div><div class="art-orbit orbit-one"></div><div class="art-orbit orbit-two"></div><div class="art-building building-back"></div><div class="art-building building-front"><span></span><span></span><span></span><span></span><b>CP</b></div><div class="art-ground"></div><div class="art-float float-one">✓ <span>Issue resolved</span></div><div class="art-float float-two">↗ <span>12 people care</span></div><div class="art-leaf leaf-one"></div><div class="art-leaf leaf-two"></div></div></section>
-    <section class="steps-section"><div class="section-intro"><p class="eyebrow">HOW IT WORKS</p><h2>From “someone should”<br>to “it’s taken care of.”</h2></div><div class="step-cards"><article><span class="step-number">01</span><div class="step-icon">✎</div><h3>Speak up</h3><p>Share what’s going on. Add details so your campus team can help.</p></article><article><span class="step-number">02</span><div class="step-icon">◎</div><h3>Build momentum</h3><p>Support issues that matter to you and keep the conversation constructive.</p></article><article><span class="step-number">03</span><div class="step-icon">↗</div><h3>See progress</h3><p>Follow updates from report to resolution. Your voice makes a difference.</p></article></div></section>
-    <section class="bottom-cta"><div><p class="eyebrow">YOUR CAMPUS, YOUR COMMUNITY</p><h2>Let’s make it better.</h2><p>Good change starts with one report. Yours could be next.</p></div><a class="button button-dark button-large" href="/register.html">Create your account <span aria-hidden="true">↗</span></a></section></main>
-    <footer class="landing-footer"><a class="brand" href="/"><span class="brand-mark">cp</span><span>campus<span class="brand-light">pulse</span></span></a><span>Better campuses are built together.</span><span>© Campus Pulse</span></footer>`;
-}
+  app.innerHTML = `
+    <header class="landing-nav">
+      <a class="brand" href="/" aria-label="Campus Pulse home">
+        <span class="brand-mark">cp</span>
+        <span>campus<span class="brand-light">pulse</span></span>
+      </a>
+      <div class="landing-links">
+        <span class="landing-project-label">A student-powered campus project</span>
+        <a href="/login.html">Log in</a>
+        <a class="button button-dark" href="/register.html">Join your campus <span aria-hidden="true">↗</span></a>
+      </div>
+    </header>
 
+    <main class="landing-main">
+      <section class="campus-hero">
+        <div class="campus-hero-copy">
+          <span class="campus-label"><span class="campus-label-mark">N</span> Made for NavGurukul campuses</span>
+          <p class="campus-kicker">NOTICE IT. REPORT IT. IMPROVE IT.</p>
+          <h1>Your campus.<br>Your voice.<br><span>Real progress.</span></h1>
+          <p class="campus-hero-description">A simple place for students to report campus issues, support one another, and follow every update from the campus team.</p>
+          <div class="hero-actions">
+            <a class="button campus-primary-button button-large" href="/register.html">Report a campus issue <span aria-hidden="true">↗</span></a>
+            <a class="campus-text-link" href="/login.html">Already part of the community? Log in</a>
+          </div>
+          <div class="campus-proof"><span class="proof-check">✓</span><span>Built around everyday campus life: facilities, hostels, classrooms, and shared spaces.</span></div>
+        </div>
+
+        <div class="campus-hero-visual" aria-label="Campus community at NavGurukul">
+          <div class="visual-orbit visual-orbit-one"></div><div class="visual-orbit visual-orbit-two"></div>
+          <div class="hero-photo-backdrop"><img src="https://static.wixstatic.com/media/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg/v1/fill/w_900%2Ch_680%2Cal_c%2Cq_85/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg" alt="NavGurukul students learning together"></div>
+          <div class="hero-note hero-note-top"><span class="hero-note-icon">✦</span><span><b>Our campus, our voice</b><small>Small changes start together</small></span></div>
+          <div class="hero-note hero-note-bottom"><span class="hero-note-pulse"></span><span><b>Campus Pulse</b><small>Ideas into action</small></span><span class="hero-note-arrow">↗</span></div>
+          <div class="campus-photo-stack">
+            <figure class="campus-photo campus-photo-main"><img src="https://static.wixstatic.com/media/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg/v1/fill/w_900%2Ch_680%2Cal_c%2Cq_85/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg" alt="NavGurukul students learning together" fetchpriority="high"><figcaption>Learning, growing, building together <span>✦</span></figcaption></figure>
+            <figure class="campus-photo campus-photo-small campus-photo-two"><img src="https://static.wixstatic.com/media/1398bd_fc56a93e69b245fc851dc98f134401cf~mv2.jpg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_fc56a93e69b245fc851dc98f134401cf~mv2.jpg" alt="Students sharing a study space" loading="lazy"></figure>
+            <figure class="campus-photo campus-photo-small campus-photo-three"><img src="https://static.wixstatic.com/media/1398bd_af43eff940c54d40ab52f96b85a254e5~mv2.jpg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_af43eff940c54d40ab52f96b85a254e5~mv2.jpg" alt="NavGurukul campus community" loading="lazy"></figure>
+            <figure class="campus-photo campus-photo-small campus-photo-four"><img src="https://static.wixstatic.com/media/1398bd_715f9634e31943e59a44243f1986d4fd~mv2.jpeg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_715f9634e31943e59a44243f1986d4fd~mv2.jpeg" alt="Students taking part in campus activities" loading="lazy"></figure>
+            <figure class="campus-photo campus-photo-small campus-photo-five"><img src="https://static.wixstatic.com/media/1398bd_21df7b0dec624a7a87449fc9d78e6816~mv2.jpg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_21df7b0dec624a7a87449fc9d78e6816~mv2.jpg" alt="A NavGurukul student learning with peers" loading="lazy"></figure>
+            <div class="campus-photo-sticker"><span>NG</span><small>one campus<br>one community</small></div>
+          </div>
+          <span class="visual-note">Life at NavGurukul</span>
+        </div>
+      </section>
+
+      <section class="campus-gallery-section">
+        <div class="campus-gallery-heading"><div><p class="eyebrow">A CAMPUS THAT FEELS LIKE COMMUNITY</p><h2>Made of people, ideas<br>and little everyday wins.</h2></div><p>A glimpse of NavGurukul learners and their shared spaces.</p></div>
+        <div class="campus-gallery" aria-label="NavGurukul campus gallery">
+          <figure class="gallery-photo gallery-photo-wide"><img src="https://static.wixstatic.com/media/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg/v1/fill/w_900%2Ch_680%2Cal_c%2Cq_85/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg" alt="NavGurukul students learning together" loading="lazy"><figcaption>Learn together</figcaption></figure>
+          <figure class="gallery-photo"><img src="https://static.wixstatic.com/media/1398bd_fc56a93e69b245fc851dc98f134401cf~mv2.jpg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_fc56a93e69b245fc851dc98f134401cf~mv2.jpg" alt="Students sharing a study space" loading="lazy"><figcaption>Share ideas</figcaption></figure>
+          <figure class="gallery-photo"><img src="https://static.wixstatic.com/media/1398bd_af43eff940c54d40ab52f96b85a254e5~mv2.jpg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_af43eff940c54d40ab52f96b85a254e5~mv2.jpg" alt="NavGurukul students and campus activities" loading="lazy"><figcaption>Build community</figcaption></figure>
+          <figure class="gallery-photo"><img src="https://static.wixstatic.com/media/1398bd_715f9634e31943e59a44243f1986d4fd~mv2.jpeg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_715f9634e31943e59a44243f1986d4fd~mv2.jpeg" alt="Students at a NavGurukul learning program" loading="lazy"><figcaption>Keep learning</figcaption></figure>
+          <figure class="gallery-photo gallery-photo-tall"><img src="https://static.wixstatic.com/media/1398bd_21df7b0dec624a7a87449fc9d78e6816~mv2.jpg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_21df7b0dec624a7a87449fc9d78e6816~mv2.jpg" alt="Students learning with their peers" loading="lazy"><figcaption>Grow together</figcaption></figure>
+        </div>
+        <p class="gallery-credit">Photos from <a href="https://www.navgurukul.org/" target="_blank" rel="noreferrer">NavGurukul</a></p>
+      </section>
+
+      <section class="campus-quote-band"><span class="quote-mark">“</span><p>Better campus life starts when <em>every voice can be heard.</em></p><span class="quote-campus">CAMPUS PULSE <i>×</i> NAVGURUKUL</span></section>
+
+      <section class="campus-flow-section">
+        <div class="campus-section-heading"><p class="eyebrow">HOW CAMPUS PULSE WORKS</p><h2>From “someone should fix this”<br>to “here’s what happened.”</h2><p>Every report has a clear next step, so campus concerns are easier to raise and follow.</p></div>
+        <div class="campus-flow-grid">
+          <article class="campus-flow-card"><span class="flow-number">01 / SPEAK UP</span><span class="flow-icon flow-report">＋</span><h3>See something?</h3><p>Share a clear report with the place and details your campus team needs.</p><span class="flow-doodle">01</span></article>
+          <article class="campus-flow-card"><span class="flow-number">02 / COME TOGETHER</span><span class="flow-icon flow-support">♡</span><h3>Bring people in.</h3><p>Support and discuss the reports that matter to your community.</p><span class="flow-doodle">02</span></article>
+          <article class="campus-flow-card"><span class="flow-number">03 / MOVE FORWARD</span><span class="flow-icon flow-track">↗</span><h3>Watch change happen.</h3><p>Follow updates as a concern moves from reported to resolved.</p><span class="flow-doodle">03</span></article>
+        </div>
+      </section>
+
+      <section class="campus-purpose">
+        <div><p class="eyebrow">MADE FOR CAMPUS LIFE</p><h2>Small campus fixes<br>make a big difference.</h2><p>From a broken tap to a safer walkway, Campus Pulse gives students and campus teams one shared place to move issues forward.</p><a class="campus-purpose-link" href="/register.html">Be part of the change <span aria-hidden="true">↗</span></a></div>
+        <div class="purpose-list"><div><span class="purpose-mark">01</span><span><strong>Students speak up</strong><small>Report with your name or anonymously.</small></span></div><div><span class="purpose-mark">02</span><span><strong>Campus teams respond</strong><small>Keep status and priority updates visible.</small></span></div><div><span class="purpose-mark">03</span><span><strong>Everyone follows along</strong><small>Build trust through clear progress.</small></span></div></div>
+      </section>
+
+      <section class="bottom-cta campus-bottom-cta"><div><p class="eyebrow">YOUR CAMPUS IS A COMMUNITY</p><h2>See something? Start here.</h2><p>Make your campus voice part of the conversation.</p></div><a class="button campus-primary-button button-large" href="/register.html">Join Campus Pulse <span aria-hidden="true">↗</span></a></section>
+    </main>
+
+    <footer class="landing-footer"><a class="brand" href="/"><span class="brand-mark">cp</span><span>campus<span class="brand-light">pulse</span></span></a><span>Campus Pulse · A student-powered campus project</span><span>© Campus Pulse</span></footer>`;
+}
 function renderAuth(kind) {
-  const isLogin = kind === "login";
-  app.innerHTML = `<main class="auth-page"><section class="auth-visual"><a class="brand brand-on-dark" href="/"><span class="brand-mark">cp</span><span>campus<span class="brand-light">pulse</span></span></a><div class="auth-visual-copy"><p class="eyebrow">YOUR CAMPUS, IN THE LOOP</p><h1>${isLogin ? "Welcome back<br>to your <em>community.</em>" : "Let’s make<br>campus <em>better.</em>"}</h1><p>Small actions add up. Stay connected to the issues and improvements shaping campus life.</p><div class="auth-decoration"><span>✳</span><span>●</span><span>↗</span><div></div></div></div><div class="auth-foot">A little better, every day.</div></section><section class="auth-form-wrap"><a class="auth-back" href="/">← Back to home</a><div class="auth-form-card"><p class="eyebrow">${isLogin ? "GOOD TO SEE YOU" : "GET STARTED"}</p><h2>${isLogin ? "Log in to Campus Pulse" : "Create your account"}</h2><p class="form-intro">${isLogin ? "Pick up where you left off." : "Join your campus community and make your voice count."}</p><div data-message></div><form data-form="${kind}" class="stack-form" novalidate>${isLogin ? "" : `<label>Your name<input name="name" autocomplete="name" minlength="2" maxlength="100" placeholder="e.g. Alex Morgan" required></label>`}<label>Email address<input name="email" type="email" autocomplete="email" placeholder="you@campus.edu" required></label><label>Password<input name="password" type="password" autocomplete="${isLogin ? "current-password" : "new-password"}" minlength="${isLogin ? "1" : "8"}" placeholder="${isLogin ? "Enter your password" : "At least 8 characters"}" required></label><button class="button button-dark button-full button-large" type="submit">${isLogin ? "Log in" : "Create account"} <span aria-hidden="true">↗</span></button></form><p class="auth-switch">${isLogin ? "New to Campus Pulse?" : "Already have an account?"} <a href="${isLogin ? "/register.html" : "/login.html"}">${isLogin ? "Create an account" : "Log in"}</a></p><p class="auth-privacy">By continuing, you agree to use Campus Pulse respectfully and constructively.</p></div></section></main>`;
+  const isLogin = kind === "login" || kind === "admin-login";
+  const isAdminLogin = kind === "admin-login";
+  const heading = isAdminLogin ? "Welcome back<br>to the <em>team.</em>" : isLogin ? "Welcome back<br>to your <em>community.</em>" : "Let’s make<br>campus <em>better.</em>";
+  const formTitle = isAdminLogin ? "Admin sign in" : isLogin ? "Log in to Campus Pulse" : "Create your account";
+  const intro = isAdminLogin ? "For campus administrators and organization admins." : isLogin ? "Pick up where you left off." : "Join your campus community and make your voice count.";
+  const switchLinks = isAdminLogin
+    ? `<p class="auth-switch">Student? <a href="/login.html">Go to student sign in</a></p>`
+    : `<p class="auth-switch">${isLogin ? "New to Campus Pulse?" : "Already have an account?"} <a href="${isLogin ? "/register.html" : "/login.html"}">${isLogin ? "Create an account" : "Log in"}</a></p>${kind === "login" ? `<p class="auth-switch admin-login-link">Campus team? <a href="/admin-login.html">Admin sign in</a></p>` : ""}`;
+  app.innerHTML = `<main class="auth-page ${isAdminLogin ? "admin-auth-page" : ""}"><section class="auth-visual"><a class="brand brand-on-dark" href="/"><span class="brand-mark">cp</span><span>campus<span class="brand-light">pulse</span></span></a><div class="auth-visual-copy"><p class="eyebrow">${isAdminLogin ? "CAMPUS TEAM WORKSPACE" : "YOUR CAMPUS, IN THE LOOP"}</p><h1>${heading}</h1><p>${isAdminLogin ? "Sign in with your campus or organization administrator account to manage reports and follow campus progress." : "Small actions add up. Stay connected to the issues and improvements shaping campus life."}</p><div class="auth-decoration"><span>✳</span><span>●</span><span>↗</span><div></div></div><div class="auth-photo-collage"><img class="auth-photo-main" src="https://static.wixstatic.com/media/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg/v1/fill/w_720%2Ch_540%2Cal_c%2Cq_80/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg" alt="NavGurukul learners" loading="lazy"><img class="auth-photo-overlap" src="https://static.wixstatic.com/media/1398bd_fc56a93e69b245fc851dc98f134401cf~mv2.jpg/v1/fill/w_400%2Ch_300%2Cal_c%2Cq_80/1398bd_fc56a93e69b245fc851dc98f134401cf~mv2.jpg" alt="Students studying together" loading="lazy"><span>NavGurukul · Learn together</span></div></div><div class="auth-foot">A little better, every day.</div></section><section class="auth-form-wrap"><a class="auth-back" href="/">← Back to home</a><div class="auth-form-card"><p class="eyebrow">${isAdminLogin ? "ADMIN ACCESS" : isLogin ? "GOOD TO SEE YOU" : "GET STARTED"}</p><h2>${formTitle}</h2><p class="form-intro">${intro}</p>${isAdminLogin ? `<div class="admin-access-note"><span>⌑</span><span><strong>Authorized admins only</strong><small>We check your account role before opening the workspace.</small></span></div>` : ""}<div data-message></div><form data-form="${kind}" class="stack-form">${isLogin ? "" : `<label>Your name<input name="name" autocomplete="name" minlength="2" maxlength="100" placeholder="e.g. Alex Morgan" required></label>`}<label>Email address<input name="email" type="email" autocomplete="email" placeholder="you@campus.edu" required></label><label>Password<span class="password-field"><input name="password" type="password" autocomplete="${isLogin ? "current-password" : "new-password"}" minlength="${isLogin ? "1" : "8"}" placeholder="${isLogin ? "Enter your password" : "At least 8 characters"}" required><button class="password-toggle" type="button" data-action="toggle-password" aria-label="Show password" aria-pressed="false">Show</button></span></label><button class="button button-dark button-full button-large" type="submit">${isAdminLogin ? "Sign in to admin workspace" : isLogin ? "Log in" : "Create account"} <span aria-hidden="true">↗</span></button></form>${switchLinks}<p class="auth-privacy">By continuing, you agree to use Campus Pulse respectfully and constructively.</p></div></section></main>`;
+}
+function renderDashboard(profile, items, allItems = items) {
+  const admin = profile.role !== "student";
+  const noCampus = !admin && !profile.campus_id;
+  const normalizeIssueResponse = (value) => {
+    if (Array.isArray(value)) return { items: value, total: value.length };
+    if (Array.isArray(value?.items)) return value;
+    if (Array.isArray(value?.data)) return { ...value, items: value.data, total: value.total ?? value.data.length };
+    if (Array.isArray(value?.results)) return { ...value, items: value.results, total: value.total ?? value.results.length };
+    return { items: [], total: 0 };
+  };
+  const ownResponse = normalizeIssueResponse(items);
+  const ownItems = ownResponse.items;
+  const communityResponse = normalizeIssueResponse(allItems);
+  const communityItems = communityResponse.items;
+  const activeCount = ownItems.filter((issue) => !["resolved", "closed"].includes(issue.status)).length;
+  const resolvedCount = ownItems.filter((issue) => ["resolved", "closed"].includes(issue.status)).length;
+  const totalCommunity = Number.isFinite(communityResponse.total) ? communityResponse.total : communityItems.length;
+  const recent = [...communityItems].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, 3);
+  const firstName = (profile.name || "there").split(" ")[0];
+  const action = admin
+    ? `<a class="button button-dark" href="/pages/campus-admin/issue-queue.html">Open issue queue <span>&rarr;</span></a>`
+    : `<a class="button ${noCampus ? "button-outline" : "button-dark"}" href="/pages/student/create-issue.html">Report an issue <span>&rarr;</span></a>`;
+  const quickActions = admin
+    ? `<section class="dashboard-quick-actions" aria-label="Campus team actions"><a href="/pages/campus-admin/issue-queue.html"><span class="quick-action-icon">Queue</span><span><strong>Review incoming issues</strong><small>Search reports and update status</small></span><b>&rarr;</b></a><a href="/pages/campus-admin/campus-reports.html"><span class="quick-action-icon">Stats</span><span><strong>Campus report overview</strong><small>View trends from existing issue data</small></span><b>&rarr;</b></a></section>`
+    : `<section class="dashboard-quick-actions" aria-label="Student actions"><a href="/pages/student/create-issue.html"><span class="quick-action-icon">New</span><span><strong>Report an issue</strong><small>${noCampus ? "Save a private draft while campus setup is pending" : "Tell your campus team what needs attention"}</small></span><b>&rarr;</b></a><a href="/pages/student/my-issues.html"><span class="quick-action-icon">Mine</span><span><strong>My reports</strong><small>Track updates on reports I submitted</small></span><b>&rarr;</b></a>${noCampus ? "" : `<a href="/pages/student/all-issues.html"><span class="quick-action-icon">Feed</span><span><strong>Campus feed</strong><small>Explore what your community reported</small></span><b>&rarr;</b></a>`}</section>`;
+  const campusSetup = noCampus ? `<section class="campus-setup-card"><div class="campus-setup-icon">!</div><div class="campus-setup-copy"><p class="eyebrow">PRIVATE UNTIL CAMPUS SETUP</p><h2>Your account needs a campus link</h2><p>You can save reports now. They stay private to you until you choose an active campus.</p><div class="campus-setup-meta"><span><strong>Your email</strong>${escapeHtml(profile.email || "Not available")}</span><span><strong>Your user ID</strong>${escapeHtml(String(profile.id ?? "Not available"))}</span></div><a class="button button-dark" href="/pages/student/create-issue.html">Write a report <span>&rarr;</span></a></div></section>` : "";
+  shell(profile, admin ? (profile.role === "campus_admin" ? "/pages/campus-admin/dashboard.html" : "/pages/org-admin/dashboard.html") : "/pages/student/dashboard.html",
+    `${pageHeading(admin ? "CAMPUS TEAM" : "STUDENT SPACE", `Hi, ${escapeHtml(firstName)}.`, admin ? "Your campus reports and follow-up work in one place." : noCampus ? "Finish account setup to join your campus feed." : "Your reports and campus updates in one place.", action)}
+    <section class="welcome-banner"><div><p class="eyebrow">${noCampus ? "ACCOUNT SETUP" : "CAMPUS PULSE"}</p><h2>${noCampus ? "One campus link gets you started." : admin ? "Your campus is listening." : "Your voice belongs here."}</h2><p>${noCampus ? "Once linked, you can post reports and view updates from your campus community." : admin ? "Review reported issues and help your community see progress." : "Report concerns, support your community, and follow every update."}</p></div><div class="banner-mark">?</div></section>
+    ${noCampus ? campusSetup : `<section class="stats-grid"><article class="stat-card"><span class="stat-label">${admin ? "Open or in progress" : "My open reports"}</span><strong>${activeCount}</strong><span class="stat-foot"><i class="stat-dot dot-orange"></i>${admin ? "Needs follow-up" : "Still in progress"}</span></article><article class="stat-card"><span class="stat-label">${admin ? "Resolved or closed" : "My resolved reports"}</span><strong>${resolvedCount}</strong><span class="stat-foot"><i class="stat-dot dot-green"></i>Progress recorded</span></article><article class="stat-card"><span class="stat-label">${admin ? "Total campus issues" : "Campus reports"}</span><strong>${totalCommunity}</strong><span class="stat-foot"><i class="stat-dot dot-blue"></i>${admin ? "Current campus queue" : "Shared with your campus"}</span></article></section>`}
+    ${quickActions}
+    ${!noCampus ? `<section class="section-block"><div class="section-heading"><div><p class="eyebrow">LATEST UPDATES</p><h2>Recent reports</h2></div><a class="text-link" href="${admin ? "/pages/campus-admin/issue-queue.html" : "/pages/student/all-issues.html"}">See all reports <span>&rarr;</span></a></div>${issueGrid(recent, admin)}</section>` : `<section class="section-block"><div class="section-heading"><div><p class="eyebrow">YOUR ACTIVITY</p><h2>My recent reports</h2></div><a class="text-link" href="/pages/student/my-issues.html">Open my reports <span>&rarr;</span></a></div>${issueGrid(ownItems.slice(0, 3))}</section>`}`);
 }
 
-function renderDashboard(profile, items, allItems = items) {
-  const activeCount = items.filter((issue) => !["resolved", "closed"].includes(issue.status)).length;
-  const resolvedCount = items.filter((issue) => ["resolved", "closed"].includes(issue.status)).length;
-  const admin = profile.role !== "student";
-  const recent = [...allItems].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, 3);
-  const action = admin
-    ? `<a class="button button-dark" href="${profile.role === "campus_admin" ? "/pages/campus-admin/issue-queue.html" : "/pages/org-admin/manage-campuses.html"}">${profile.role === "campus_admin" ? "Open issue queue" : "Manage campuses"} <span>↗</span></a>`
-    : `<a class="button button-dark" href="/pages/student/create-issue.html">Report an issue <span>↗</span></a>`;
-  shell(profile, admin ? (profile.role === "campus_admin" ? "/pages/campus-admin/dashboard.html" : "/pages/org-admin/dashboard.html") : "/pages/student/dashboard.html",
-    `${pageHeading("YOUR CAMPUS PULSE", `Hi, ${profile.name.split(" ")[0]}.`, admin ? "Here’s what’s happening across your campus community." : "Here’s what’s happening in your campus community.", action)}
-    <section class="welcome-banner"><div><p class="eyebrow">ONE COMMUNITY, MANY VOICES</p><h2>${admin ? "Your campus is listening." : "Your voice belongs here."}</h2><p>${admin ? "Keep reports moving and let your community see the progress." : "Every issue shared is a chance to make campus life a little better."}</p></div><div class="banner-mark">✳</div></section>
-    <section class="stats-grid"><article class="stat-card"><span class="stat-label">${admin ? "Issues to review" : "My open reports"}</span><strong>${activeCount}</strong><span class="stat-foot"><i class="stat-dot dot-orange"></i>Still in progress</span></article><article class="stat-card"><span class="stat-label">Resolved</span><strong>${resolvedCount}</strong><span class="stat-foot"><i class="stat-dot dot-green"></i>Making a difference</span></article><article class="stat-card"><span class="stat-label">${admin ? "All campus issues" : "Community reports"}</span><strong>${allItems.length}</strong><span class="stat-foot"><i class="stat-dot dot-blue"></i>Shared with the community</span></article></section>
-    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">FRESH FROM CAMPUS</p><h2>Recent reports</h2></div><a class="text-link" href="${admin ? "/pages/campus-admin/issue-queue.html" : "/pages/student/all-issues.html"}">See all reports <span>↗</span></a></div>${issueGrid(recent, admin)}</section>
-    <section class="soft-callout"><span class="callout-icon">✳</span><div><strong>${profile.campus_id ? "Your campus community is connected." : "Your account isn’t linked to a campus yet."}</strong><p>${profile.campus_id ? "Stay kind, stay constructive, and keep the good ideas coming." : "Ask your campus administrator to link your account before submitting an issue."}</p></div></section>`);
+function normalizeIssueList(value) {
+  if (Array.isArray(value)) return { items: value, total: value.length, page: 1, page_size: value.length || 20, total_pages: value.length ? 1 : 0 };
+  if (Array.isArray(value?.items)) return { ...value, total: Number.isFinite(value.total) ? value.total : value.items.length };
+  if (Array.isArray(value?.data)) return { ...value, items: value.data, total: value.total ?? value.data.length };
+  if (Array.isArray(value?.results)) return { ...value, items: value.results, total: value.total ?? value.results.length };
+  return { items: [], total: 0, page: 1, page_size: 20, total_pages: 0 };
 }
 
 async function renderIssuesPage(profile, mine, isAdmin) {
   const query = new URLSearchParams(location.search);
   const params = {
     status: query.get("status") || "",
+    category_id: query.get("category_id") || "",
     search: query.get("search") || "",
     sort: query.get("sort") || "newest",
     page: query.get("page") || "1",
     page_size: "20",
   };
-  const result = mine ? await listMyIssues(params) : await listIssues(params);
+  const [rawResult, categories] = await Promise.all([
+    mine
+      ? listMyIssues({ status: params.status, sort: params.sort, page: 1, page_size: 100 })
+      : listIssues(params),
+    listCategories(),
+  ]);
+  const normalized = normalizeIssueList(rawResult);
+  let result = normalized;
+  if (mine) {
+    const filtered = normalized.items.filter((issue) => {
+      const matchesCategory = !params.category_id || String(issue.category_id) === params.category_id;
+      const text = `${issue.title} ${issue.description}`.toLocaleLowerCase();
+      const matchesSearch = !params.search || text.includes(params.search.toLocaleLowerCase());
+      return matchesCategory && matchesSearch;
+    });
+    const pageSize = 20;
+    const totalPages = Math.ceil(filtered.length / pageSize);
+    const requestedPage = Math.max(Number.parseInt(params.page, 10) || 1, 1);
+    const pageNumber = Math.min(requestedPage, Math.max(totalPages, 1));
+    result = {
+      items: filtered.slice((pageNumber - 1) * pageSize, pageNumber * pageSize),
+      total: filtered.length,
+      page: pageNumber,
+      page_size: pageSize,
+      total_pages: totalPages,
+      truncated: normalized.total > normalized.items.length,
+    };
+  }
   const active = isAdmin
     ? (profile.role === "campus_admin" ? "/pages/campus-admin/issue-queue.html" : "/pages/campus-admin/manage-issues.html")
     : mine ? "/pages/student/my-issues.html" : "/pages/student/all-issues.html";
@@ -189,17 +339,22 @@ async function renderIssuesPage(profile, mine, isAdmin) {
   shell(profile, active, `${pageHeading(mine ? "YOUR CONTRIBUTIONS" : isAdmin ? "CAMPUS WORKSPACE" : "THE COMMUNITY", title,
     mine ? "Follow the reports you’ve shared and see what’s changed." : "Browse reports, find what matters, and help move things forward.",
     isAdmin ? "" : `<a class="button button-dark" href="/pages/student/create-issue.html">+ Report an issue</a>`)}
-    <form class="filter-bar" data-form="filters"><label class="search-field"><span aria-hidden="true">⌕</span><input name="search" value="${escapeHtml(params.search)}" placeholder="Search reports"></label><select name="status" aria-label="Filter by status"><option value="">All statuses</option>${optionList(statuses, params.status)}</select><select name="sort" aria-label="Sort reports">${optionList(["newest", "oldest", "priority"], params.sort)}</select><button class="button button-dark" type="submit">Apply filters</button></form>
+    <form class="filter-bar" data-form="filters"><label class="search-field"><span aria-hidden="true">&#8981;</span><input name="search" value="${escapeHtml(params.search)}" placeholder="Search reports" aria-label="Search reports"></label><select name="status" aria-label="Filter by status"><option value="">All statuses</option>${optionList(statuses, params.status)}</select><select name="category_id" aria-label="Filter by category"><option value="">All categories</option>${categories.map((category) => `<option value="${category.id}" ${String(category.id) === params.category_id ? "selected" : ""}>${escapeHtml(category.name)}</option>`).join("")}</select><select name="sort" aria-label="Sort reports">${optionList(["newest", "oldest", "priority"], params.sort)}</select><button class="button button-dark" type="submit">Apply</button>${location.search ? `<a class="button button-outline" href="${escapeHtml(location.pathname)}">Clear</a>` : ""}</form>
+    ${result.truncated ? `<div class="notice notice-warning">Showing the latest 100 of your reports. Search and category filters apply to these results.</div>` : ""}
     <div class="results-line"><span><strong>${result.total}</strong> ${result.total === 1 ? "report" : "reports"}</span><span>Page ${result.page} of ${Math.max(result.total_pages, 1)}</span></div>
     ${issueGrid(result.items, isAdmin)}
-    ${result.total_pages > 1 ? `<div class="pagination">${result.page > 1 ? `<a class="button button-outline" href="?${new URLSearchParams({ ...params, page: String(result.page - 1) })}">← Previous</a>` : "<span></span>"}${result.page < result.total_pages ? `<a class="button button-outline" href="?${new URLSearchParams({ ...params, page: String(result.page + 1) })}">Next →</a>` : ""}</div>` : ""}`);
+    ${result.total_pages > 1 ? `<div class="pagination">${result.page > 1 ? `<a class="button button-outline" href="?${new URLSearchParams({ ...params, page: String(result.page - 1) })}">â† Previous</a>` : "<span></span>"}${result.page < result.total_pages ? `<a class="button button-outline" href="?${new URLSearchParams({ ...params, page: String(result.page + 1) })}">Next →</a>` : ""}</div>` : ""}`);
 }
 
 async function renderCreateIssue(profile) {
   const categories = await listCategories();
-  shell(profile, "/pages/student/create-issue.html", `${pageHeading("SHARE WHAT NEEDS ATTENTION", "Report an issue", "A clear report helps your campus team understand what’s going on.")}
-    ${profile.campus_id ? "" : `<div class="notice notice-warning">Your account is not linked to a campus yet. You can draft a report, but the API will not accept it until an administrator links your account.</div>`}
-    <section class="form-panel"><form class="stack-form" data-form="create-issue"><label>Issue title<input name="title" minlength="5" maxlength="150" placeholder="A short, clear summary" required><small>5–150 characters</small></label><label>Category<select name="category_id" required><option value="">Choose a category</option>${categories.map((category) => `<option value="${escapeHtml(category.id)}">${escapeHtml(category.name)}</option>`).join("")}</select></label><label>What’s happening?<textarea name="description" rows="7" minlength="10" maxlength="5000" placeholder="Share the details that could help your campus team address this." required></textarea><small>10–5,000 characters</small></label><label class="check-row"><input type="checkbox" name="is_anonymous"><span><strong>Submit anonymously</strong><small>Your name won’t be shown on this report.</small></span></label><div class="form-actions"><a class="button button-outline" href="/pages/student/dashboard.html">Cancel</a><button class="button button-dark" type="submit">Submit report <span>↗</span></button></div></form></section>`);
+  const campuses = profile.campus_id ? [] : (await listCampuses()).filter((campus) => campus.is_active);
+  const campusSetup = profile.campus_id ? "" : campuses.length
+    ? `<section class="campus-setup-card"><div class="campus-setup-icon" aria-hidden="true">!</div><div class="campus-setup-copy"><p class="eyebrow">OPTIONAL ONE-TIME SETUP</p><h2>Choose a campus to share your report</h2><p>Reports you submit now stay private. Choosing the campus you attend publishes your private drafts to that campus.</p><form class="inline-update" data-form="assign-campus"><label class="sr-only" for="campus-link-select">Campus</label><select id="campus-link-select" name="campus_id" required><option value="">Choose your campus</option>${campuses.map((campus) => `<option value="${escapeHtml(campus.id)}">${escapeHtml(campus.name)}${campus.organization ? ` — ${escapeHtml(campus.organization)}` : ""}</option>`).join("")}</select><button class="button button-dark" type="submit">Connect campus</button></form></div></section>`
+    : `<section class="campus-setup-card"><div class="campus-setup-icon" aria-hidden="true">!</div><div class="campus-setup-copy"><p class="eyebrow">PRIVATE UNTIL CAMPUS SETUP</p><h2>No active campus is listed yet</h2><p>Your reports can still be saved privately. They will be shared with your campus after an active campus is available and you select it.</p></div></section>`;
+  shell(profile, "/pages/student/create-issue.html", `${pageHeading("SHARE WHAT NEEDS ATTENTION", "Report an issue", "A clear report helps your campus team understand what?s going on.")}
+    ${campusSetup}
+    ${!categories.length ? `<div class="notice notice-warning">Report categories are not configured yet. Refresh this page after the backend migration completes.</div>` : `<section class="form-panel"><div class="section-heading"><div><p class="eyebrow">NEW REPORT</p><h2>Tell us what needs attention</h2></div></div>${!profile.campus_id ? `<div class="notice notice-warning">This report will be saved privately until your account is connected to a campus.</div>` : ""}<form class="stack-form" data-form="create-issue"><label>Issue title<input name="title" minlength="5" maxlength="150" placeholder="A short, clear summary" required><small>5–150 characters</small></label><label>Category<select name="category_id" required><option value="">Choose a category</option>${categories.map((category) => `<option value="${escapeHtml(category.id)}">${escapeHtml(category.name)}</option>`).join("")}</select></label><label>What’s happening?<textarea name="description" rows="7" minlength="10" maxlength="5000" placeholder="Share details that can help your campus team address this." required></textarea><small>10–5,000 characters</small></label><label class="check-row"><input type="checkbox" name="is_anonymous"><span><strong>Submit anonymously</strong><small>Your name won’t be shown on this report.</small></span></label><div class="form-actions"><a class="button button-outline" href="/pages/student/dashboard.html">Cancel</a><button class="button button-dark" type="submit">${profile.campus_id ? "Submit report" : "Save private report"} <span>↗</span></button></div></form></section>`}`);
 }
 
 async function renderIssueDetail(profile) {
@@ -212,9 +367,12 @@ async function renderIssueDetail(profile) {
     getVoteStatus(id).catch(() => null),
   ]);
   const admin = profile.role !== "student";
-  shell(profile, admin ? "/pages/campus-admin/issue-queue.html" : "/pages/student/all-issues.html", `<a class="back-link" href="${admin ? "/pages/campus-admin/issue-queue.html" : "/pages/student/all-issues.html"}">← Back to reports</a>
-    <article class="detail-card"><div class="detail-top">${statusPill(issue.status)}${priorityPill(issue.priority)}<span class="detail-date">Reported ${date(issue.created_at)}</span></div><p class="eyebrow">${escapeHtml(issue.category_name || "CAMPUS REPORT")}</p><h1>${escapeHtml(issue.title)}</h1><p class="detail-description">${escapeHtml(issue.description)}</p><div class="detail-footer"><span>${issue.is_anonymous ? "Submitted anonymously" : "Community report"}</span><button class="button ${vote?.has_upvoted ? "button-voted" : "button-outline"}" data-action="vote" data-issue-id="${escapeHtml(issue.id)}">${vote?.has_upvoted ? "♥ Supported" : "♡ Support this"} <span data-vote-count>${vote?.total_upvotes ?? "—"}</span></button></div></article>
-    ${admin ? `<section class="form-panel admin-controls"><div class="section-heading"><div><p class="eyebrow">CAMPUS TEAM</p><h2>Update this report</h2></div></div><form class="inline-update" data-form="issue-status" data-issue-id="${escapeHtml(issue.id)}"><select name="new_status" aria-label="New status">${optionList(statuses, issue.status)}</select><input name="note" placeholder="Update note (optional)"><button class="button button-dark" type="submit">Save status</button></form><form class="inline-update" data-form="issue-priority" data-issue-id="${escapeHtml(issue.id)}"><select name="priority" aria-label="Priority">${optionList(priorities, issue.priority)}</select><button class="button button-outline" type="submit">Update priority</button></form></section>` : ""}
+  const canEdit = issue.creator_id === profile.id && issue.status === "open";
+  shell(profile, admin ? "/pages/campus-admin/issue-queue.html" : "/pages/student/all-issues.html", `<a class="back-link" href="${admin ? "/pages/campus-admin/issue-queue.html" : "/pages/student/all-issues.html"}">â† Back to reports</a>
+    ${issue.campus_id == null ? `<div class="notice notice-warning">Private draft: only you can see this report. Connect your account to a campus to share it with that campus.</div>` : ""}
+    <article class="detail-card"><div class="detail-top">${statusPill(issue.status)}${priorityPill(issue.priority)}<span class="detail-date">Reported ${date(issue.created_at)}</span></div><p class="eyebrow">${escapeHtml(issue.category_name || "CAMPUS REPORT")}</p><h1>${escapeHtml(issue.title)}</h1><p class="detail-description">${escapeHtml(issue.description)}</p><div class="detail-footer"><span>${issue.campus_id == null ? "Private to your account" : issue.is_anonymous ? "Submitted anonymously" : "Community report"}</span><div class="detail-actions">${issue.campus_id != null ? `<button class="button button-outline" type="button" data-action="share-issue" data-share-title="${escapeHtml(issue.title)}">Share</button>` : ""}${canEdit ? `<button class="button button-outline" type="button" data-action="toggle-edit">Edit report</button>` : ""}${issue.campus_id != null ? `<button class="button ${vote?.has_upvoted ? "button-voted" : "button-outline"}" data-action="vote" data-issue-id="${escapeHtml(issue.id)}">${vote?.has_upvoted ? "&#9829; Supported" : "&#9825; Support this"} <span data-vote-count>${vote?.total_upvotes ?? "&#8212;"}</span></button>` : ""}</div></div></article>
+    ${canEdit ? `<section class="form-panel edit-issue-panel" data-edit-panel hidden><div class="section-heading"><div><p class="eyebrow">YOUR REPORT</p><h2>Edit report</h2></div></div><form class="stack-form" data-form="edit-issue" data-issue-id="${escapeHtml(issue.id)}"><label>Title<input name="title" value="${escapeHtml(issue.title)}" minlength="5" maxlength="150" required></label><label>Description<textarea name="description" rows="6" minlength="10" maxlength="5000" required>${escapeHtml(issue.description)}</textarea></label><div class="form-actions"><button class="button button-outline" type="button" data-action="toggle-edit">Cancel</button><button class="button button-dark" type="submit">Save changes</button></div></form></section>` : ""}
+    ${admin ? `<section class="form-panel admin-controls"><div class="section-heading"><div><p class="eyebrow">CAMPUS TEAM</p><h2>Update this report</h2></div></div><form class="inline-update" data-form="issue-status" data-issue-id="${escapeHtml(issue.id)}" data-current-status="${escapeHtml(issue.status)}"><select name="new_status" aria-label="New status" ${allowedStatusOptions(issue.status).length > 1 ? "" : "disabled"}>${optionList(allowedStatusOptions(issue.status), issue.status)}</select><input name="note" aria-label="Update note" placeholder="Note (required to close an open issue)" ${allowedStatusOptions(issue.status).length > 1 ? "" : "disabled"}><button class="button button-dark" type="submit" ${allowedStatusOptions(issue.status).length > 1 ? "" : "disabled"}>${allowedStatusOptions(issue.status).length > 1 ? "Save status" : "No further changes"}</button></form><form class="inline-update" data-form="issue-priority" data-issue-id="${escapeHtml(issue.id)}"><select name="priority" aria-label="Priority">${optionList(priorities, issue.priority)}</select><button class="button button-outline" type="submit">Update priority</button></form></section>` : ""}
     <div class="detail-columns"><section class="form-panel"><div class="section-heading"><div><p class="eyebrow">KEEP IT CONSTRUCTIVE</p><h2>Conversation <span class="count-badge">${comments.length}</span></h2></div></div><form class="comment-form" data-form="comment" data-issue-id="${escapeHtml(issue.id)}"><label class="sr-only" for="comment-body">Write a comment</label><textarea id="comment-body" name="body" maxlength="2000" rows="3" placeholder="Add a helpful thought or update…" required></textarea><button class="button button-dark" type="submit">Post comment</button></form><div class="comment-list">${comments.length ? comments.map((comment) => `<article class="comment-item"><div class="comment-avatar">✳</div><div><p>${escapeHtml(comment.body)}</p><small>${date(comment.created_at)}</small></div></article>`).join("") : `<p class="muted-copy">No comments yet. Be the first to add a constructive note.</p>`}</div></section>
     <aside class="detail-aside"><section class="form-panel"><p class="eyebrow">STATUS HISTORY</p><div class="timeline">${history.length ? history.map((entry) => `<div class="timeline-item"><span class="timeline-dot"></span><div><strong>${escapeHtml(nice(entry.new_status))}</strong><small>${date(entry.created_at)}</small>${entry.note ? `<p>${escapeHtml(entry.note)}</p>` : ""}</div></div>`).join("") : `<p class="muted-copy">No status updates yet.</p>`}</div></section><details class="report-panel"><summary>Report inappropriate content</summary><form class="stack-form" data-form="report-issue" data-issue-id="${escapeHtml(issue.id)}"><label>Reason<select name="reason" required><option value="">Choose a reason</option><option>Spam</option><option>Harassment</option><option>Inappropriate content</option><option>Other</option></select></label><label>Details<textarea name="description" maxlength="1000" rows="3" placeholder="Optional context"></textarea></label><button class="button button-outline" type="submit">Send report</button></form></details></aside></div>`);
 }
@@ -226,30 +384,114 @@ async function renderProfile(profile) {
   }
   shell(profile, "/pages/student/profile.html", `${pageHeading("ACCOUNT", "My profile", "Your Campus Pulse account details.")}
     <section class="profile-card"><div class="profile-avatar">${escapeHtml((profile.name || "U").slice(0, 1).toUpperCase())}</div><div><p class="eyebrow">PROFILE DETAILS</p><h2>${escapeHtml(profile.name)}</h2><span class="pill">${escapeHtml(roleNames[profile.role] || nice(profile.role))}</span></div><dl class="profile-details"><div><dt>Email</dt><dd>${escapeHtml(profile.email)}</dd></div><div><dt>Campus</dt><dd>${escapeHtml(campus?.name || (profile.campus_id ? `Campus #${profile.campus_id}` : "Not linked"))}</dd></div><div><dt>Account status</dt><dd>${profile.is_active ? "Active" : "Inactive"}</dd></div></dl></section>
-    ${!profile.campus_id ? `<div class="notice notice-warning">Your account is not assigned to a campus. Contact your campus administrator to get linked before submitting reports.</div>` : ""}`);
+    ${!profile.campus_id ? `<section class="campus-setup-card"><div class="campus-setup-icon">!</div><div class="campus-setup-copy"><p class="eyebrow">ACTION NEEDED</p><h2>Choose your campus</h2><p>Your reports save privately until your account is linked to a campus. If your campus is missing, an organization administrator needs to add it before you can share drafts.</p><div class="campus-setup-meta"><span><strong>Account ID</strong>${escapeHtml(String(profile.id ?? "Not available"))}</span><span><strong>Account email</strong>${escapeHtml(profile.email || "Not available")}</span></div><a class="button button-dark" href="/pages/student/create-issue.html">Choose campus</a></div></section>` : `<div class="notice notice-success">Your account is linked to ${escapeHtml(campus?.name || `campus #${profile.campus_id}`)}. You can submit campus reports.</div>`}`);
 }
 
 async function renderAdminDashboard(profile) {
-  const [issues, campuses] = await Promise.all([
-    listIssues({ page_size: 100 }),
-    profile.role === "org_admin" ? listCampuses().catch(() => []) : Promise.resolve([]),
-  ]);
-  const items = issues.items || [];
-  renderDashboard(profile, items, items);
   if (profile.role === "org_admin") {
-    const main = app.querySelector(".main-content");
-    const section = document.createElement("section");
-    section.className = "section-block";
-    section.innerHTML = `<div class="section-heading"><div><p class="eyebrow">ORGANIZATION</p><h2>Campus network</h2></div><a class="text-link" href="/pages/org-admin/manage-campuses.html">Manage campuses ↗</a></div><div class="campus-grid">${campuses.length ? campuses.map((campus) => `<article class="campus-card"><span class="campus-symbol">⌂</span><h3>${escapeHtml(campus.name)}</h3><p>${escapeHtml(campus.organization || "Campus community")}</p><span class="campus-status">${campus.is_active ? "Active" : "Inactive"}</span></article>`).join("") : `<div class="empty-state"><p>No campuses are available yet.</p></div>`}</div>`;
-    main.append(section);
+    const [summary, campuses, issueResult, pendingReports] = await Promise.all([
+      apiRequest("/admin/dashboard"),
+      listCampuses(),
+      listIssues({ page_size: 100, sort: "newest" }),
+      listReports().catch(() => []),
+    ]);
+    const issues = issueResult.items || [];
+    const openIssues = issues.filter((issue) => ["open", "in_progress"].includes(issue.status)).length;
+    const resolvedIssues = issues.filter((issue) => ["resolved", "closed"].includes(issue.status)).length;
+    const campusById = new Map(campuses.map((campus) => [campus.id, campus]));
+    const latestIssues = [...issues].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, 4);
+    const action = `<a class="button button-outline" href="/pages/org-admin/dashboard.html">Refresh dashboard</a><a class="button button-dark" href="/pages/org-admin/manage-campuses.html">Manage campuses</a>`;
+    const campusCards = campuses.slice(0, 6).map((campus) => `<article class="campus-card"><span class="campus-symbol">Campus</span><h3>${escapeHtml(campus.name)}</h3><p>${escapeHtml(campus.organization || "Campus community")}</p><span class="campus-status">${campus.is_active ? "Active" : "Inactive"}</span></article>`).join("");
+    const issueCards = latestIssues.map((issue) => `<article class="issue-card"><div class="issue-card-top">${statusPill(issue.status)}${priorityPill(issue.priority)}</div><a class="issue-title" href="/pages/student/issue-details.html?id=${encodeURIComponent(issue.id)}">${escapeHtml(issue.title)}</a><p class="issue-excerpt">${escapeHtml(campusById.get(issue.campus_id)?.name || `Campus ${issue.campus_id}`)} ? ${escapeHtml(issue.category_name || `Category ${issue.category_id}`)}</p><div class="issue-meta"><span>${date(issue.created_at)}</span><a class="text-link" href="/pages/student/issue-details.html?id=${encodeURIComponent(issue.id)}">Open report ?</a></div></article>`).join("");
+    const reportCards = pendingReports.slice(0, 3).map((report) => `<article class="issue-card"><div class="issue-card-top"><span class="pill">Report #${report.id}</span><span class="pill status-open">Pending</span></div><h3>${report.issue_id ? `Issue #${report.issue_id}` : `Comment #${report.comment_id}`}</h3><p class="issue-excerpt"><strong>${escapeHtml(report.reason)}</strong>${report.description ? ` ? ${escapeHtml(report.description)}` : ""}</p><div class="issue-meta"><span>${date(report.created_at)}</span><a class="text-link" href="/pages/org-admin/moderation.html">Review ?</a></div></article>`).join("");
+    shell(profile, "/pages/org-admin/dashboard.html", `${pageHeading("ORGANIZATION", "Organization overview", "A live view of reports and activity across your campus network.", action)}
+      <section class="welcome-banner"><div><p class="eyebrow">CAMPUS PULSE CONTROL ROOM</p><h2>Your campus network, at a glance.</h2><p>Review live activity, support campus teams and handle community reports.</p></div><div class="banner-mark">?</div></section>
+      <section class="stats-grid"><article class="stat-card"><span class="stat-label">Registered accounts</span><strong>${summary.total_users}</strong><span class="stat-foot">All roles in the system</span></article><article class="stat-card"><span class="stat-label">All campus reports</span><strong>${summary.total_issues}</strong><span class="stat-foot">Across every campus</span></article><article class="stat-card"><span class="stat-label">Pending moderation</span><strong>${summary.pending_reports}</strong><span class="stat-foot">Awaiting your review</span></article></section>
+      <section class="dashboard-quick-actions" aria-label="Organization actions"><a href="/pages/campus-admin/manage-issues.html"><span class="quick-action-icon">Queue</span><span><strong>Manage all issues</strong><small>Search reports and update status or priority</small></span><b>&rarr;</b></a><a href="/pages/org-admin/manage-campuses.html"><span class="quick-action-icon">Campuses</span><span><strong>Campus network</strong><small>Add or update campus records</small></span><b>&rarr;</b></a><a href="/pages/org-admin/moderation.html"><span class="quick-action-icon">Review</span><span><strong>Review flagged content</strong><small>${summary.pending_reports} reports awaiting moderation</small></span><b>&rarr;</b></a><a href="/pages/org-admin/escalations.html"><span class="quick-action-icon">Escalate</span><span><strong>Escalate a report</strong><small>Flag a pending report for urgent attention</small></span><b>&rarr;</b></a><a href="/pages/org-admin/campus-analytics.html"><span class="quick-action-icon">Insights</span><span><strong>Organization insights</strong><small>See campus, category and status trends</small></span><b>&rarr;</b></a></section>
+      <section class="stats-grid admin-workload-stats"><article class="stat-card"><span class="stat-label">Open or in progress</span><strong>${openIssues}</strong><span class="stat-foot">From latest ${issues.length} loaded reports</span></article><article class="stat-card"><span class="stat-label">Resolved or closed</span><strong>${resolvedIssues}</strong><span class="stat-foot">From latest ${issues.length} loaded reports</span></article><article class="stat-card"><span class="stat-label">Issue records</span><strong>${issueResult.total ?? issues.length}</strong><span class="stat-foot">${issueResult.total > issues.length ? "Activity previews use the latest 100" : "All issues loaded"}</span></article></section>
+      <section class="section-block"><div class="section-heading"><div><p class="eyebrow">LIVE ACTIVITY</p><h2>Latest campus issues</h2></div><a class="text-link" href="/pages/campus-admin/manage-issues.html">Open issue workspace ?</a></div>${issueCards ? `<div class="issue-grid">${issueCards}</div>` : `<div class="empty-state"><h3>No issues yet</h3><p>New campus reports will appear here after students submit them.</p></div>`}</section>
+      <section class="section-block"><div class="section-heading"><div><p class="eyebrow">YOUR NETWORK</p><h2>Campus network <span class="count-badge">${campuses.length}</span></h2></div><a class="text-link" href="/pages/org-admin/manage-campuses.html">Manage campuses ?</a></div><div class="campus-grid">${campusCards || `<div class="empty-state"><p>No campuses yet. Add one from campus management.</p></div>`}</div>${campuses.length > 6 ? `<p class="muted-copy">Showing 6 of ${campuses.length} campuses.</p>` : ""}</section>
+      <section class="section-block"><div class="section-heading"><div><p class="eyebrow">MODERATION INBOX</p><h2>Pending reports <span class="count-badge">${pendingReports.length}</span></h2></div><a class="text-link" href="/pages/org-admin/moderation.html">Open moderation &rarr;</a></div>${reportCards ? `<div class="issue-grid">${reportCards}</div>` : `<div class="empty-state"><h3>Moderation is clear</h3><p>New community flags will appear here when submitted.</p></div>`}</section>`);
+    return;
   }
+
+  const issueResult = normalizeIssueList(await listIssues({ page_size: 100, sort: "newest" }));
+  renderDashboard(profile, issueResult.items, issueResult);
+}
+
+async function renderAnalyticsPage(profile, isOrganization = false) {
+  const [issueResult, campuses] = await Promise.all([
+    listIssues({ page_size: 100, sort: "newest" }),
+    isOrganization ? listCampuses() : Promise.resolve([]),
+  ]);
+  const issues = issueResult.items || [];
+  const openCount = issues.filter((issue) => ["open", "in_progress"].includes(issue.status)).length;
+  const resolvedCount = issues.filter((issue) => ["resolved", "closed"].includes(issue.status)).length;
+  const criticalCount = issues.filter((issue) => issue.priority === "critical").length;
+  const statusCounts = statuses.map((value) => ({
+    label: nice(value), value: issues.filter((issue) => issue.status === value).length,
+    className: value,
+  }));
+  const categories = Object.entries(issues.reduce((counts, issue) => {
+    const label = issue.category_name || `Category ${issue.category_id}`;
+    counts[label] = (counts[label] || 0) + 1;
+    return counts;
+  }, {})).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const campusNames = new Map(campuses.map((campus) => [campus.id, campus.name]));
+  const campusCounts = isOrganization
+    ? Object.entries(issues.reduce((counts, issue) => {
+      const label = campusNames.get(issue.campus_id) || `Campus ${issue.campus_id}`;
+      counts[label] = (counts[label] || 0) + 1;
+      return counts;
+    }, {})).sort((a, b) => b[1] - a[1]).slice(0, 6)
+    : [];
+  const week = Array.from({ length: 7 }, (_, index) => {
+    const day = new Date();
+    day.setHours(0, 0, 0, 0);
+    day.setDate(day.getDate() - (6 - index));
+    const next = new Date(day);
+    next.setDate(next.getDate() + 1);
+    return {
+      label: new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(day),
+      value: issues.filter((issue) => {
+        const created = new Date(issue.created_at);
+        return created >= day && created < next;
+      }).length,
+    };
+  });
+  const maxCategory = Math.max(1, ...categories.map(([, count]) => count));
+  const maxCampus = Math.max(1, ...campusCounts.map(([, count]) => count));
+  const maxWeek = Math.max(1, ...week.map((day) => day.value));
+  const active = isOrganization ? "/pages/org-admin/campus-analytics.html" : "/pages/campus-admin/campus-reports.html";
+  const title = isOrganization ? "Campus analytics" : "Campus reports";
+  const eyebrow = isOrganization ? "ORGANIZATION" : "CAMPUS ADMIN";
+  const barList = (rows, max) => rows.length
+    ? rows.map(([label, count]) => `<div class="analytics-row"><div class="analytics-row-label"><span>${escapeHtml(label)}</span><strong>${count}</strong></div><div class="analytics-track"><span style="--bar-width:${Math.max(4, Math.round(count / max * 100))}%"></span></div></div>`).join("")
+    : `<p class="muted-copy">No issue data to chart yet.</p>`;
+  const trend = week.map((day) => `<div class="trend-day"><strong>${day.value}</strong><span class="trend-track"><i style="--bar-height:${Math.max(5, Math.round(day.value / maxWeek * 100))}%"></i></span><small>${escapeHtml(day.label)}</small></div>`).join("");
+  shell(profile, active, `${pageHeading(eyebrow, title,
+    isOrganization ? "A live snapshot of reports across your campus network." : "A live snapshot of reports for your campus.",
+    `<a class="button button-dark" href="${isOrganization ? "/pages/campus-admin/manage-issues.html" : "/pages/campus-admin/issue-queue.html"}">Open issue queue <span aria-hidden="true">&#8599;</span></a>`)}
+    ${issueResult.total > issues.length ? `<div class="notice notice-warning">Charts use the latest ${issues.length} issues. The total issue count includes all reports.</div>` : ""}
+    <section class="stats-grid analytics-stats"><article class="stat-card"><span class="stat-label">Total reports</span><strong>${issueResult.total}</strong><span class="stat-foot">Across ${isOrganization ? `${campuses.length} campuses` : "your campus"}</span></article><article class="stat-card"><span class="stat-label">Open or in progress</span><strong>${openCount}</strong><span class="stat-foot">In the latest ${issues.length} reports</span></article><article class="stat-card"><span class="stat-label">Resolved or closed</span><strong>${resolvedCount}</strong><span class="stat-foot">${criticalCount} critical priority</span></article></section>
+    <section class="analytics-grid"><article class="form-panel analytics-panel"><div class="section-heading"><div><p class="eyebrow">LAST 7 DAYS</p><h2>New reports</h2></div></div><div class="trend-chart" role="img" aria-label="New reports by day for the last seven days">${trend}</div></article><article class="form-panel analytics-panel"><div class="section-heading"><div><p class="eyebrow">ISSUE STATUS</p><h2>Work in progress</h2></div></div><div class="status-breakdown">${statusCounts.map((row) => `<div><span class="pill status-${escapeHtml(row.className)}">${escapeHtml(row.label)}</span><strong>${row.value}</strong></div>`).join("")}</div></article><article class="form-panel analytics-panel"><div class="section-heading"><div><p class="eyebrow">TOP CATEGORIES</p><h2>What needs attention</h2></div></div>${barList(categories, maxCategory)}</article>${isOrganization ? `<article class="form-panel analytics-panel"><div class="section-heading"><div><p class="eyebrow">CAMPUS NETWORK</p><h2>Reports by campus</h2></div></div>${barList(campusCounts, maxCampus)}</article>` : ""}</section>`);
 }
 
 async function renderCampusManagement(profile) {
   const campuses = await listCampuses();
-  shell(profile, "/pages/org-admin/manage-campuses.html", `${pageHeading("ORGANIZATION", "Campus network", "View the campuses currently registered with your organization.")}
-    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">YOUR NETWORK</p><h2>${campuses.length} ${campuses.length === 1 ? "campus" : "campuses"}</h2></div></div><div class="campus-grid">${campuses.length ? campuses.map((campus) => `<article class="campus-card"><span class="campus-symbol">⌂</span><h3>${escapeHtml(campus.name)}</h3><p>${escapeHtml(campus.organization || "No organization listed")}</p><span class="campus-status">${campus.is_active ? "Active" : "Inactive"}</span></article>`).join("") : `<div class="empty-state"><p>No campuses registered yet.</p></div>`}</div></section>
-    <div class="notice notice-warning">Campus listing is available. The current backend does not protect campus create/update endpoints with authentication or organization-admin permissions, so editing is intentionally unavailable in this UI. Account-to-campus assignment also needs a backend endpoint.</div>`);
+  shell(profile, "/pages/org-admin/manage-campuses.html", `${pageHeading("ORGANIZATION", "Campus network", "Add a campus or update its details.")}
+    <section class="form-panel campus-form"><div class="section-heading"><div><p class="eyebrow">ADD TO YOUR NETWORK</p><h2>Register a campus</h2></div></div><form class="stack-form" data-form="campus-create"><label>Campus name<input name="name" minlength="2" maxlength="100" placeholder="e.g. Bastar Campus" required></label><label>Organization<input name="organization" maxlength="150" placeholder="Organization name (optional)"></label><div class="form-actions"><button class="button button-dark" type="submit">Add campus</button></div></form></section><div class="notice notice-warning">Campus creation and updates are restricted by the API to organization administrators.</div>
+    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">YOUR NETWORK</p><h2>${campuses.length} ${campuses.length === 1 ? "campus" : "campuses"}</h2></div></div><div class="campus-grid">${campuses.length ? campuses.map((campus) => `<article class="campus-card"><span class="campus-symbol">⌂</span><h3>${escapeHtml(campus.name)}</h3><p>${escapeHtml(campus.organization || "No organization listed")}</p><span class="campus-status">${campus.is_active ? "Active" : "Inactive"}</span><form class="inline-update" data-form="campus-update" data-campus-id="${campus.id}"><input name="name" aria-label="Campus name" value="${escapeHtml(campus.name)}" required><input name="organization" aria-label="Organization" value="${escapeHtml(campus.organization || "")}" placeholder="Organization"><button class="button button-small" type="submit">Save changes</button></form></article>`).join("") : `<div class="empty-state"><p>No campuses registered yet.</p></div>`}</div></section>`);
+}
+
+async function renderReportsPage(profile, isEscalation = false) {
+  const reports = await listReports();
+  const title = isEscalation ? "Escalations" : "Moderation";
+  const description = isEscalation
+    ? "Raise the priority of a report that needs quick attention."
+    : "Review community reports and record your decision.";
+  const cards = reports.length ? reports.map((report) => `<article class="issue-card"><div class="issue-card-top"><span class="pill">Report #${report.id}</span><span class="pill status-open">Pending</span></div><h2 class="issue-title">${report.issue_id ? `Issue #${report.issue_id}` : `Comment #${report.comment_id}`}</h2><p class="issue-excerpt"><strong>${escapeHtml(report.reason)}</strong>${report.description ? ` · ${escapeHtml(report.description)}` : ""}</p><div class="issue-meta"><span>Submitted ${date(report.created_at)}</span></div>${isEscalation ? `<form class="inline-update" data-form="escalate-report"><input type="hidden" name="report_id" value="${report.id}"><input name="reason" minlength="3" maxlength="1000" placeholder="Why does this need priority?" required><button class="button button-small" type="submit">Escalate</button></form>` : `<form class="inline-update" data-form="review-report"><input type="hidden" name="report_id" value="${report.id}"><input name="reason" maxlength="1000" placeholder="Review note (optional)"><button class="button button-small" name="action" value="approve" type="submit">Approve</button><button class="button button-outline button-small" name="action" value="reject" type="submit">Dismiss</button></form>`}</article>`).join("") : `<div class="empty-state"><span class="empty-icon">✓</span><h3>All caught up</h3><p>There are no pending reports to review right now.</p></div>`;
+  shell(profile, `/pages/org-admin/${isEscalation ? "escalations" : "moderation"}.html`, `${pageHeading("ORGANIZATION", title, description)}<section class="issue-grid">${cards}</section>`);
 }
 
 function renderUnavailableAdmin(profile, title, eyebrow, description, capability) {
@@ -262,24 +504,51 @@ async function onSubmit(event) {
   if (!form) return;
   event.preventDefault();
   const data = Object.fromEntries(new FormData(form).entries());
-  const submit = form.querySelector('[type="submit"]');
-  if (submit) { submit.disabled = true; submit.dataset.originalText = submit.textContent; submit.textContent = "Working…"; }
+  const submitButtons = [...form.querySelectorAll('[type="submit"]')];
+  const submit = event.submitter || submitButtons[0];
+  submitButtons.forEach((button) => {
+    button.disabled = true;
+    if (button === submit) {
+      button.dataset.originalText = button.textContent;
+      button.textContent = "Working...";
+    }
+  });
   showMessage("");
   try {
     switch (form.dataset.form) {
       case "login":
+      case "admin-login": {
         await login(data.email.trim(), data.password);
-        window.location.href = dashboardPath(await getProfile());
+        const profile = await getProfile();
+        if (form.dataset.form === "admin-login" && !["campus_admin", "org_admin"].includes(profile.role)) {
+          localStorage.removeItem(TOKEN_KEY);
+          localStorage.removeItem(PROFILE_KEY);
+          showMessage("Password accepted, but this account has the Student role. Use student sign in; only an account set up as a campus or organization admin can open this dashboard.", "error");
+          break;
+        }
+        window.location.href = dashboardPath(profile);
         break;
+      }
       case "register":
         await register(data.name.trim(), data.email.trim(), data.password);
         renderAuth("login");
-        showMessage("Account created. Log in to continue. Ask a campus administrator to link your account to a campus.", "success");
+        showMessage("Account created. Log in to write reports. They stay private until you connect your campus.", "success");
         break;
+      case "global-search": {
+        const query = new URLSearchParams();
+        if (data.search.trim()) query.set("search", data.search.trim());
+        window.location.href = `${form.dataset.issuePath}${query.size ? `?${query}` : ""}`;
+        break;
+      }
       case "filters": {
         const query = new URLSearchParams();
         Object.entries(data).forEach(([key, value]) => { if (value) query.set(key, value); });
         window.location.search = query.toString();
+        break;
+      }
+      case "edit-issue": {
+        await updateIssue(form.dataset.issueId, { title: data.title.trim(), description: data.description.trim() });
+        window.location.reload();
         break;
       }
       case "create-issue": {
@@ -292,6 +561,33 @@ async function onSubmit(event) {
         window.location.href = `/pages/student/issue-details.html?id=${issue.id}`;
         break;
       }
+      case "assign-campus": {
+        await apiRequest("/api/users/me/campus", {
+          method: "POST",
+          body: { campus_id: Number(data.campus_id) },
+        });
+        window.location.reload();
+        break;
+      }
+      case "campus-create":
+        await createCampus({ name: data.name.trim(), organization: data.organization.trim() || null });
+        window.location.reload();
+        break;
+      case "campus-update":
+        await updateCampus(form.dataset.campusId, {
+          name: data.name.trim(),
+          organization: data.organization.trim() || null,
+        });
+        window.location.reload();
+        break;
+      case "review-report":
+        await reviewReport(Number(data.report_id), event.submitter?.value, data.reason.trim() || null);
+        window.location.reload();
+        break;
+      case "escalate-report":
+        await escalateReport(Number(data.report_id), data.reason.trim());
+        window.location.reload();
+        break;
       case "comment":
         await addComment(form.dataset.issueId, data.body.trim());
         window.location.reload();
@@ -317,12 +613,26 @@ async function onSubmit(event) {
         break;
     }
   } catch (error) {
+    if (["login", "admin-login"].includes(form.dataset.form)) {
+      const passwordInput = form.querySelector('input[name="password"]');
+      const passwordToggle = form.querySelector('[data-action="toggle-password"]');
+      if (passwordInput) {
+        passwordInput.value = "";
+        passwordInput.type = "password";
+      }
+      if (passwordToggle) {
+        passwordToggle.textContent = "Show";
+        passwordToggle.setAttribute("aria-label", "Show password");
+        passwordToggle.setAttribute("aria-pressed", "false");
+      }
+    }
     showMessage(error.message || "Something went wrong. Please try again.");
   } finally {
-    if (submit?.isConnected) {
-      submit.disabled = false;
-      submit.textContent = submit.dataset.originalText || "Submit";
-    }
+    submitButtons.forEach((button) => {
+      if (!button.isConnected) return;
+      button.disabled = false;
+      if (button === submit) button.textContent = button.dataset.originalText || "Submit";
+    });
   }
 }
 
@@ -331,6 +641,38 @@ async function onClick(event) {
   if (!button) return;
   if (button.dataset.action === "logout") logout();
   if (button.dataset.action === "retry") window.location.reload();
+  if (button.dataset.action === "toggle-password") {
+    const input = button.closest("label")?.querySelector('input[name="password"]');
+    if (input) {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      button.textContent = show ? "Hide" : "Show";
+      button.setAttribute("aria-label", show ? "Hide password" : "Show password");
+      button.setAttribute("aria-pressed", String(show));
+    }
+  }
+  if (button.dataset.action === "share-issue") {
+    const shareData = { title: button.dataset.shareTitle || "Campus Pulse report", url: window.location.href };
+    try {
+      if (navigator.share) {
+        await navigator.share(shareData);
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareData.url);
+        showMessage("Report link copied to clipboard.", "success");
+      } else {
+        showMessage("Copy the report link from your browser address bar.", "success");
+      }
+    } catch (error) {
+      if (error.name !== "AbortError") showMessage("Could not share this report. Try copying the address bar link.");
+    }
+  }
+  if (button.dataset.action === "toggle-edit") {
+    const panel = app.querySelector("[data-edit-panel]");
+    if (panel) {
+      panel.hidden = !panel.hidden;
+      if (!panel.hidden) panel.querySelector("input")?.focus();
+    }
+  }
   if (button.dataset.action === "vote") {
     button.disabled = true;
     try {
@@ -350,17 +692,26 @@ async function onClick(event) {
 async function init() {
   app.addEventListener("submit", onSubmit);
   app.addEventListener("click", onClick);
+  app.addEventListener("change", (event) => {
+    const select = event.target.closest('form[data-form="issue-status"] select[name="new_status"]');
+    if (!select) return;
+    const form = select.closest("form");
+    const note = form.querySelector('input[name="note"]');
+    if (note) note.required = form.dataset.currentStatus === "open" && select.value === "closed";
+  });
   if (page === "landing") return renderLanding();
-  if (page === "login" || page === "register") return renderAuth(page);
+  if (page === "login" || page === "admin-login" || page === "register") return renderAuth(page);
 
   if (!localStorage.getItem("campus_pulse_access_token")) {
     window.location.href = "/login.html";
     return;
   }
 
+  app.innerHTML = `<main class="workspace-loader" role="status" aria-live="polite"><div class="loader-brand"><span class="brand-mark">cp</span><strong>Campus Pulse</strong></div><p>Opening your workspace</p><div class="loader-skeleton"><i></i><i></i><i></i></div></main>`;
+
   try {
     const profile = await getProfile();
-    const orgOnly = ["org-dashboard", "manage-campuses", "manage-users", "campus-analytics", "escalations", "moderation"].includes(page);
+    const orgOnly = ["org-dashboard", "manage-campuses", "campus-analytics", "escalations", "moderation"].includes(page);
     const campusAdminPage = ["campus-dashboard", "issue-queue", "manage-issues", "campus-reports"].includes(page);
     const studentOnly = ["student-dashboard", "my-issues", "create-issue", "profile"].includes(page);
     if ((orgOnly && profile.role !== "org_admin") ||
@@ -372,9 +723,12 @@ async function init() {
     }
     switch (page) {
       case "student-dashboard": {
-        const mine = await listMyIssues({ page_size: 100 });
-        const community = await listIssues({ page_size: 100 });
-        renderDashboard(profile, mine.items, community.items);
+        const mineResult = normalizeIssueList(await listMyIssues({ page_size: 100, sort: "newest" }));
+        // Without a campus, only the private /mine endpoint is safe to use.
+        const community = profile.campus_id
+          ? normalizeIssueList(await listIssues({ page_size: 100, sort: "newest" }))
+          : { items: [], total: 0 };
+        renderDashboard(profile, mineResult.items, community);
         break;
       }
       case "all-issues": await renderIssuesPage(profile, false, false); break;
@@ -387,11 +741,10 @@ async function init() {
       case "issue-queue":
       case "manage-issues": await renderIssuesPage(profile, false, true); break;
       case "manage-campuses": await renderCampusManagement(profile); break;
-      case "campus-reports": renderUnavailableAdmin(profile, "Campus reports", "CAMPUS ADMIN", "A snapshot of reports and progress for your campus.", "Report analytics and trends"); break;
-      case "campus-analytics": renderUnavailableAdmin(profile, "Campus analytics", "ORGANIZATION", "Understand issue trends across your campus network.", "Cross-campus analytics"); break;
-      case "manage-users": renderUnavailableAdmin(profile, "Manage users", "ORGANIZATION", "Review account access across your organization.", "User listing and role/campus assignment"); break;
-      case "escalations": renderUnavailableAdmin(profile, "Escalations", "ORGANIZATION", "Keep high-priority issues moving to the right people.", "Escalation queues and actions"); break;
-      case "moderation": renderUnavailableAdmin(profile, "Moderation", "ORGANIZATION", "Review community reports and keep Campus Pulse constructive.", "Moderation queues and decisions"); break;
+      case "campus-reports": await renderAnalyticsPage(profile, false); break;
+      case "campus-analytics": await renderAnalyticsPage(profile, true); break;
+      case "escalations": await renderReportsPage(profile, true); break;
+      case "moderation": await renderReportsPage(profile); break;
       default: renderLanding();
     }
   } catch (error) {

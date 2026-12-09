@@ -1,10 +1,10 @@
 # Campus Pulse frontend
 
-The frontend is a static, responsive HTML/CSS/JavaScript app. Student flows and campus issue management use the live FastAPI API; admin sections without a backend endpoint are labelled rather than populated with demo data.
+The frontend is a responsive HTML/CSS/JavaScript app. Student and administrator screens use the live FastAPI API. Pages that still need backend support are clearly marked instead of showing made-up data.
 
 ## Run locally
 
-1. Start the API from `backend/` with `uvicorn app.main:app --reload`.
+1. Start the API from `backend/` with `uvicorn app.main:app --reload --host 127.0.0.1 --port 8010`.
 2. In another terminal, serve this directory on the port allowed by the API CORS settings:
 
    ```powershell
@@ -14,14 +14,15 @@ The frontend is a static, responsive HTML/CSS/JavaScript app. Student flows and 
 
 3. Open `http://localhost:5173`.
 
-The API defaults to `http://localhost:8000`. To use another API origin, define `window.CAMPUS_PULSE_API_URL` before `js/main.js` loads on the page.
+The API defaults to `http://127.0.0.1:8010`. To use another API origin, define `window.CAMPUS_PULSE_API_URL` before `js/main.js` loads on the page.
 
 ## Available flows
 
 - Account registration and login, with the authenticated profile read from the API.
 - Student dashboard, issue search/filter/pagination, issue submission, comments, upvotes, status history, and abuse reports.
 - Campus admin issue queue with status and priority updates.
-- Organization admin campus listing.
+- Organization admin dashboard with account, issue, and pending-report counts.
+- Organization admin campus creation and updates.
+- Organization admin moderation and escalation for pending reports.
 
-Newly registered users are not assigned a campus by the current registration API. A campus administrator must link the account before the user can submit an issue.
-The current campus create/update endpoints do not enforce authentication or organization-admin permissions, so campus editing is intentionally not exposed in the UI until the backend protects those operations.
+New students can link their account once to an existing active campus from the report setup page. An organization administrator must add the campus first. The API does not support changing an existing campus assignment.

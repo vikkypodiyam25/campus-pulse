@@ -19,14 +19,8 @@ export async function register(name, email, password) {
 }
 
 export async function getProfile() {
-  const cached = localStorage.getItem(PROFILE_KEY);
-  if (cached) {
-    try {
-      return JSON.parse(cached);
-    } catch {
-      localStorage.removeItem(PROFILE_KEY);
-    }
-  }
+  // Fetch the current account on each navigation so campus assignments or
+  // role changes made by an administrator are reflected without stale cache.
   const profile = await apiRequest("/api/users/me");
   localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
   return profile;

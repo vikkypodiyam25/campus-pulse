@@ -2,6 +2,14 @@
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
+class CampusAssignment(BaseModel):
+    """A student may choose one active campus for their account."""
+
+    campus_id: int = Field(gt=0)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class UserResponse(BaseModel):
     id: int
     name: str
