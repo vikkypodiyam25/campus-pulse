@@ -65,7 +65,7 @@ Har member apne feature ke tests likhega aur apni branch par related changes ver
 | `backend/app/utils/__init__.py`, `backend/tests/__init__.py` | Package markers; imports ko lightweight rakhna. |
 | `backend/app/api/routes/__init__.py` | Router aggregator; Members 2–4 ke route routers ko `main.py` tak expose karna. |
 | `backend/scripts/seed.py` | Local/demo ke liye repeatable campuses/categories/users seed karna; production secrets/passwords hard-code nahi. |
-| `backend/scripts/create_admin.py` | Initial admin create karne ka safe command; password prompt/env se le, source mein hard-code na ho. |
+| `backend/create_admin.py` | Initial admin create karne ka safe command; password prompt/env se le, source mein hard-code na ho. |
 | `README.md` | Root setup section ko backend run/test instructions ke saath accurate rakhna. |
 
 **Member 1 ka handoff:** DB dependency, token format, user/campus fields, role names aur campus authorization contract sabko share karna.

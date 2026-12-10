@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",
         env_file_encoding="utf-8",
+        # The backend and frontend share this local .env file. Ignore frontend
+        # settings such as VITE_API_URL when loading backend configuration.
+        extra="ignore",
     )
 
 

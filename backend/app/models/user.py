@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, ForeignKey
+from sqlalchemy import Column, Integer, String, Boolean, ForeignKey, DateTime
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base
@@ -25,6 +25,8 @@ class User(Base):
 
     # Check whether account is active
     is_active = Column(Boolean, default=True, nullable=False)
+    login_count = Column(Integer, default=0, nullable=False, server_default="0")
+    last_login_at = Column(DateTime(timezone=True), nullable=True)
 
     # Relationship with Campus model
     campus = relationship("Campus", back_populates="users")

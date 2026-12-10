@@ -23,6 +23,7 @@ class CommentResponse(BaseModel):
     issue_id: int
     user_id: int
     body: str
+    author_role: str | None = None
     created_at: datetime
     updated_at: datetime
     model_config = ConfigDict(from_attributes=True)

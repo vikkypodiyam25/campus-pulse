@@ -1,4 +1,6 @@
 
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
@@ -17,6 +19,8 @@ class UserResponse(BaseModel):
     role: str
     campus_id: int | None = None
     is_active: bool
+    login_count: int = 0
+    last_login_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -29,3 +33,8 @@ class UserUpdate(BaseModel):
     )
 
     email: EmailStr | None = None 
+    role: str | None = Field(default=None, pattern="^(student|campus_admin|org_admin)$")
+    campus_id: int | None = Field(default=None, gt=0)
+    is_active: bool | None = None
+
+    model_config = ConfigDict(extra="forbid")

@@ -49,6 +49,22 @@ def create_issue(db: Session, *, title: str, description: str, category_id: int,
     return issue
 
 
+def find_active_duplicate(db: Session, *, title: str, category_id: int, campus_id: int) -> Optional[Issue]:
+    """Find an open/in-progress issue with the same title and category on a campus."""
+    existing = (
+        db.query(Issue)
+        .filter(
+            Issue.campus_id == campus_id,
+            Issue.category_id == category_id,
+            Issue.status.in_((IssueStatus.OPEN, IssueStatus.IN_PROGRESS)),
+        )
+        .order_by(Issue.id.asc())
+        .all()
+    )
+    wanted = " ".join(title.split()).casefold()
+    return next((issue for issue in existing if " ".join(issue.title.split()).casefold() == wanted), None)
+
+
 def get_issue(db: Session, issue_id: int) -> Optional[Issue]:
     return (
         db.query(Issue).options(joinedload(Issue.category))

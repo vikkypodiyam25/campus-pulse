@@ -25,9 +25,17 @@ export async function apiRequest(path, options = {}) {
   const contentType = response.headers.get("content-type") || "";
   const payload = contentType.includes("application/json") ? await response.json() : await response.text();
   if (!response.ok) {
-    let message = typeof payload === "string" ? payload : payload?.detail || payload?.message;
+    const detail = payload?.detail;
+    let message = typeof payload === "string"
+      ? payload
+      : typeof detail === "object" && detail !== null
+        ? detail.message || payload?.message
+        : detail || payload?.message;
     if (Array.isArray(message)) message = message.map((item) => item.msg || String(item)).join(", ");
-    throw new Error(message || `Request failed (${response.status}).`);
+    const error = new Error(message || `Request failed (${response.status}).`);
+    error.status = response.status;
+    error.data = payload;
+    throw error;
   }
   return payload;
 }

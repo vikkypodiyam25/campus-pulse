@@ -48,4 +48,9 @@ def get_current_user(
     if user is None:
         raise credentials_error
 
+    # Check account state on every request so disabling an account also
+    # invalidates tokens that were issued before it was deactivated.
+    if not user.is_active:
+        raise credentials_error
+
     return user
