@@ -8,4 +8,5 @@ from app.models.upvote import Upvote
 from app.models.abuse_report import AbuseReport
 from app.models.moderation import Moderation
 from app.models.reveal_log import RevealLog
+from app.models.campus_request import CampusRequest
 

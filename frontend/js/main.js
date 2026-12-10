@@ -1,6 +1,6 @@
 import { getProfile, login, logout, register } from "./services/auth-service.js";
 import { PROFILE_KEY, TOKEN_KEY } from "./config/api-config.js";
-import { createCampus, listCampuses, updateCampus } from "./services/campus-service.js";
+import { approveCampusRequest, createCampus, listCampusRequests, listCampuses, requestCampus, updateCampus } from "./services/campus-service.js";
 import { listUsers, removeUser, updateUser } from "./services/admin-service.js";
 import { escalateReport, listReports, reviewReport } from "./services/report-service.js";
 import { apiRequest } from "./services/api.js";
@@ -289,9 +289,11 @@ async function renderStudentDashboard(profile, result) {
   const reportInsights = !noCampus ? `<section class="report-insights"><div class="insight-copy"><p class="eyebrow">AT A GLANCE</p><h2>Your reports, in motion</h2><p>Track what is waiting, being handled, and resolved.</p><a href="/pages/student/my-issues.html" class="text-link">Open report tracker <span>&rarr;</span></a></div><div class="insight-chart" role="img" aria-label="${openCount} open, ${workingCount} in progress, ${resolvedCount} resolved reports"><div class="insight-ring" style="--chart-stops: conic-gradient(${progressStops})"><strong>${ownItems.length}</strong><small>reports</small></div><div class="insight-legend"><span><i class="legend-open"></i>Waiting <b>${openCount}</b></span><span><i class="legend-work"></i>In progress <b>${workingCount}</b></span><span><i class="legend-done"></i>Resolved <b>${resolvedCount}</b></span></div></div></section>` : "";
   const quickActions = `<section class="dashboard-quick-actions student-actions" aria-label="Your actions"><a href="/pages/student/create-issue.html"><span class="quick-action-icon">New</span><span><strong>Report an issue</strong><small>${noCampus ? "Save a private report until your campus is linked" : "Tell the campus team what needs attention"}</small></span><b>&rarr;</b></a><a href="/pages/student/my-issues.html"><span class="quick-action-icon">Mine</span><span><strong>Track my reports</strong><small>See status changes and admin responses</small></span><b>&rarr;</b></a></section>`;
   const campusSetup = noCampus ? `<section class="campus-setup-card"><div class="campus-setup-icon">!</div><div class="campus-setup-copy"><p class="eyebrow">PRIVATE UNTIL CAMPUS SETUP</p><h2>Your account needs a campus link</h2><p>You can save reports now. They stay private to you until you choose an active campus.</p><div class="campus-setup-meta"><span><strong>Your email</strong>${escapeHtml(profile.email || "Not available")}</span><span><strong>Your user ID</strong>${escapeHtml(String(profile.id ?? "Not available"))}</span></div><a class="button button-dark" href="/pages/student/create-issue.html">Write a report <span>&rarr;</span></a></div></section>` : "";
+  const campusRequestPanel = noCampus ? `<section class="form-panel campus-request-panel"><div class="section-heading"><div><p class="eyebrow">CAMPUS SETUP</p><h2>Request your campus</h2></div></div><p class="page-description">Enter your name and campus. An admin will review your request and add the campus to the network.</p><form class="stack-form" data-form="campus-request"><label>Your name<input name="student_name" value="${escapeHtml(profile.name || "")}" minlength="2" maxlength="100" autocomplete="name" required></label><label>Campus name<input name="campus_name" minlength="2" maxlength="150" placeholder="e.g. Dantewada Campus" required></label><label>Organization<input name="organization" maxlength="150" placeholder="e.g. NavGurukul (optional)"></label><button class="button button-dark" type="submit">Send campus request</button></form></section>` : "";
   shell(profile, "/pages/student/dashboard.html",
     `${pageHeading("STUDENT HOME", `Hi, ${escapeHtml(firstName)}.`, noCampus ? "Link your campus, send a report and follow it here." : "This is your space to report problems and follow the campus team’s response.", action)}
     <section class="welcome-banner student-welcome"><div><p class="eyebrow">YOUR REPORTS</p><h2>${noCampus ? "Start with your campus." : "You report it. We’ll keep you updated."}</h2><p>${noCampus ? "You can save a report now. It will stay private until you connect it to your campus." : "Check your reports, see what’s being worked on and read replies from the campus team."}</p></div><div class="banner-mark">01</div></section>
+    ${campusRequestPanel}
     ${noCampus ? campusSetup : `<section class="stats-grid student-stats"><article class="stat-card"><span class="stat-label">My reports</span><strong>${ownItems.length}</strong><span class="stat-foot">Saved to your account</span></article><article class="stat-card"><span class="stat-label">Waiting for review</span><strong>${openCount}</strong><span class="stat-foot">Reported to the campus team</span></article><article class="stat-card"><span class="stat-label">Being worked on</span><strong>${workingCount}</strong><span class="stat-foot">Status set by an admin</span></article><article class="stat-card"><span class="stat-label">Resolved</span><strong>${resolvedCount}</strong><span class="stat-foot">Marked complete by an admin</span></article></section>`}
     ${reportInsights}
     ${quickActions}
@@ -361,12 +363,13 @@ async function renderIssuesPage(profile, mine, isAdmin) {
 
 async function renderCreateIssue(profile) {
   const categories = await listCategories();
-  const campuses = profile.campus_id ? [] : (await listCampuses()).filter((campus) => campus.is_active);
+  const campuses = profile.campus_id ? [] : await listCampuses(true);
   const campusSetup = profile.campus_id ? "" : campuses.length
     ? `<section class="campus-setup-card"><div class="campus-setup-icon" aria-hidden="true">!</div><div class="campus-setup-copy"><p class="eyebrow">OPTIONAL ONE-TIME SETUP</p><h2>Choose a campus to share your report</h2><p>Reports you submit now stay private. Choosing the campus you attend publishes your private drafts to that campus.</p><form class="inline-update" data-form="assign-campus"><label class="sr-only" for="campus-link-select">Campus</label><select id="campus-link-select" name="campus_id" required><option value="">Choose your campus</option>${campuses.map((campus) => `<option value="${escapeHtml(campus.id)}">${escapeHtml(campus.name)}${campus.organization ? ` — ${escapeHtml(campus.organization)}` : ""}</option>`).join("")}</select><button class="button button-dark" type="submit">Connect campus</button></form></div></section>`
-    : `<section class="campus-setup-card"><div class="campus-setup-icon" aria-hidden="true">!</div><div class="campus-setup-copy"><p class="eyebrow">PRIVATE UNTIL CAMPUS SETUP</p><h2>No active campus is listed yet</h2><p>Your reports can still be saved privately. They will be shared with your campus after an active campus is available and you select it.</p></div></section>`;
+    : `<section class="campus-setup-card"><div class="campus-setup-icon" aria-hidden="true">!</div><div class="campus-setup-copy"><p class="eyebrow">PRIVATE UNTIL CAMPUS SETUP</p><h2>No active campus is listed yet</h2><p>Your reports can still be saved privately. Enter your campus name and an admin can add it to the list.</p><form class="inline-update campus-request-form" data-form="campus-request"><input type="hidden" name="student_name" value="${escapeHtml(profile.name || "Student")}"><label class="sr-only" for="requested-campus-name">Your campus name</label><input id="requested-campus-name" name="campus_name" minlength="2" maxlength="150" placeholder="Type your campus name" required><button class="button button-dark" type="submit">Send campus request</button></form><small class="campus-request-note">An admin will review your request before students can select it.</small></div></section>`;
   shell(profile, "/pages/student/create-issue.html", `${pageHeading("SHARE WHAT NEEDS ATTENTION", "Report an issue", "A clear report helps your campus team understand what?s going on.")}
     ${campusSetup}
+    ${!profile.campus_id && campuses.length ? `<section class="campus-setup-card campus-request-card"><div class="campus-setup-copy"><p class="eyebrow">CAMPUS NOT LISTED?</p><h2>Request your campus</h2><p>Type the name your campus uses. An admin will review it before adding it to the list.</p><form class="inline-update campus-request-form" data-form="campus-request"><input type="hidden" name="student_name" value="${escapeHtml(profile.name || "Student")}"><label class="sr-only" for="requested-campus-name-extra">Your campus name</label><input id="requested-campus-name-extra" name="campus_name" minlength="2" maxlength="150" placeholder="Type your campus name" required><button class="button button-dark" type="submit">Send campus request</button></form></div></section>` : ""}
     ${profile.campus_id ? `<div class="notice notice-info duplicate-help">Already see this problem? <a href="/pages/student/all-issues.html">Browse campus reports and support the existing report</a> so your campus team can focus on one shared issue.</div>` : ""}
     ${!categories.length ? `<div class="notice notice-warning">Report categories are not configured yet. Refresh this page after the backend migration completes.</div>` : `<section class="form-panel"><div class="section-heading"><div><p class="eyebrow">NEW REPORT</p><h2>Tell us what needs attention</h2></div></div>${!profile.campus_id ? `<div class="notice notice-warning">This report will be saved privately until your account is connected to a campus.</div>` : ""}<form class="stack-form" data-form="create-issue"><label>Issue title<input name="title" minlength="5" maxlength="150" placeholder="A short, clear summary" required><small>5–150 characters</small></label><label>Category<select name="category_id" required><option value="">Choose a category</option>${categories.map((category) => `<option value="${escapeHtml(category.id)}">${escapeHtml(category.name)}</option>`).join("")}</select></label><label>What’s happening?<textarea name="description" rows="7" minlength="10" maxlength="5000" placeholder="Share details that can help your campus team address this." required></textarea><small>10–5,000 characters</small></label><label class="check-row"><input type="checkbox" name="is_anonymous"><span><strong>Submit anonymously</strong><small>Your name won’t be shown on this report.</small></span></label><div class="form-actions"><a class="button button-outline" href="/pages/student/dashboard.html">Cancel</a><button class="button button-dark" type="submit">${profile.campus_id ? "Submit report" : "Save private report"} <span>↗</span></button></div></form></section>`}`);
 }
@@ -539,10 +542,11 @@ async function renderAnalyticsPage(profile, isOrganization = false) {
 }
 
 async function renderCampusManagement(profile) {
-  const campuses = await listCampuses();
+  const [campuses, requests] = await Promise.all([listCampuses(), listCampusRequests()]);
+  const requestCards = requests.length ? `<section class="section-block"><div class="section-heading"><div><p class="eyebrow">STUDENT SUGGESTIONS</p><h2>${requests.length} pending campus ${requests.length === 1 ? "request" : "requests"}</h2></div></div><div class="issue-grid">${requests.map((request) => `<article class="issue-card"><div class="issue-card-top"><span class="pill status-open">Pending</span><span>${date(request.created_at)}</span></div><h3 class="issue-title">${escapeHtml(request.campus_name)}</h3><p class="issue-excerpt">Requested by <strong>${escapeHtml(request.student_name)}</strong></p><p class="issue-excerpt">Organization: <strong>${escapeHtml(request.organization || "Not provided")}</strong></p><button class="button button-dark button-small" type="button" data-action="approve-campus-request" data-request-id="${request.id}">Save campus to network</button></article>`).join("")}</div></section>` : `<section class="section-block"><div class="empty-state"><h3>No campus requests</h3><p>Student suggestions will appear here for review.</p></div></section>`;
   shell(profile, "/pages/org-admin/manage-campuses.html", `${pageHeading("ORGANIZATION", "Campus network", "Add a campus or update its details.")}
     <section class="form-panel campus-form"><div class="section-heading"><div><p class="eyebrow">ADD TO YOUR NETWORK</p><h2>Register a campus</h2></div></div><form class="stack-form" data-form="campus-create"><label>Campus name<input name="name" minlength="2" maxlength="100" placeholder="e.g. Bastar Campus" required></label><label>Organization<input name="organization" maxlength="150" placeholder="Organization name (optional)"></label><div class="form-actions"><button class="button button-dark" type="submit">Add campus</button></div></form></section><div class="notice notice-warning">Campus creation and updates are restricted by the API to organization administrators.</div>
-    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">YOUR NETWORK</p><h2>${campuses.length} ${campuses.length === 1 ? "campus" : "campuses"}</h2></div></div><div class="campus-grid">${campuses.length ? campuses.map((campus) => `<article class="campus-card"><span class="campus-symbol">⌂</span><h3>${escapeHtml(campus.name)}</h3><p>${escapeHtml(campus.organization || "No organization listed")}</p><span class="campus-status">${campus.is_active ? "Active" : "Inactive"}</span><form class="inline-update" data-form="campus-update" data-campus-id="${campus.id}"><input name="name" aria-label="Campus name" value="${escapeHtml(campus.name)}" required><input name="organization" aria-label="Organization" value="${escapeHtml(campus.organization || "")}" placeholder="Organization"><button class="button button-small" type="submit">Save changes</button></form></article>`).join("") : `<div class="empty-state"><p>No campuses registered yet.</p></div>`}</div></section>`);
+    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">YOUR NETWORK</p><h2>${campuses.length} ${campuses.length === 1 ? "campus" : "campuses"}</h2></div></div><div class="campus-grid">${campuses.length ? campuses.map((campus) => `<article class="campus-card"><span class="campus-symbol">⌂</span><h3>${escapeHtml(campus.name)}</h3><p>${escapeHtml(campus.organization || "No organization listed")}</p><span class="campus-status">${campus.is_active ? "Active" : "Inactive"}</span><form class="inline-update" data-form="campus-update" data-campus-id="${campus.id}"><input name="name" aria-label="Campus name" value="${escapeHtml(campus.name)}" required><input name="organization" aria-label="Organization" value="${escapeHtml(campus.organization || "")}" placeholder="Organization"><label class="user-active-toggle"><input name="is_active" type="checkbox" ${campus.is_active ? "checked" : ""}> Show in student campus choices</label><button class="button button-small" type="submit">Save changes</button></form></article>`).join("") : `<div class="empty-state"><p>No campuses registered yet.</p></div>`}</div></section>${requestCards}`);
 }
 
 async function renderUserManagement(profile) {
@@ -558,7 +562,7 @@ async function renderUserManagement(profile) {
       <label>Name<input name="name" value="${escapeHtml(user.name)}" minlength="2" maxlength="100" required></label>
       <label>Email<input name="email" type="email" value="${escapeHtml(user.email)}" required></label>
       ${profile.role === "org_admin" ? `<label>Role<select name="role">${optionList(["student", "campus_admin", "org_admin"], user.role)}</select></label>` : ""}
-      ${profile.role === "org_admin" ? `<label>Campus ID<input name="campus_id" type="number" min="1" value="${user.campus_id ?? ""}" placeholder="Leave blank for none"></label>` : ""}
+      ${profile.role === "org_admin" ? `<label>Campus<select name="campus_id"><option value="">No campus</option>${campuses.filter((campus) => campus.is_active || campus.id === user.campus_id).map((campus) => `<option value="${campus.id}" ${campus.id === user.campus_id ? "selected" : ""}>${escapeHtml(campus.name)}</option>`).join("")}</select></label>` : ""}
       <label class="user-active-toggle"><input name="is_active" type="checkbox" ${user.is_active ? "checked" : ""} ${user.id === profile.id ? "disabled" : ""}> Account active</label>
       <div class="user-actions"><button class="button button-small" type="submit">Save changes</button>${user.id !== profile.id ? `<button class="button button-outline button-small" type="button" data-action="remove-user" data-user-id="${user.id}" data-user-name="${escapeHtml(user.name)}">Remove account</button>` : ""}</div>
     </form>
@@ -662,6 +666,11 @@ async function onSubmit(event) {
         window.location.reload();
         break;
       }
+      case "campus-request":
+        await requestCampus({ student_name: data.student_name.trim(), campus_name: data.campus_name.trim(), organization: data.organization?.trim() || null });
+        showMessage("Campus request sent to your organization admin.", "success");
+        form.reset();
+        break;
       case "campus-create":
         await createCampus({ name: data.name.trim(), organization: data.organization.trim() || null });
         window.location.reload();
@@ -670,6 +679,7 @@ async function onSubmit(event) {
         await updateCampus(form.dataset.campusId, {
           name: data.name.trim(),
           organization: data.organization.trim() || null,
+          is_active: form.elements.is_active.checked,
         });
         window.location.reload();
         break;
@@ -751,6 +761,16 @@ async function onClick(event) {
       window.location.reload();
     } catch (error) {
       showMessage(error.message || "Could not remove this account.");
+      button.disabled = false;
+    }
+  }
+  if (button.dataset.action === "approve-campus-request") {
+    button.disabled = true;
+    try {
+      await approveCampusRequest(button.dataset.requestId);
+      window.location.reload();
+    } catch (error) {
+      showMessage(error.message || "Could not add the requested campus.");
       button.disabled = false;
     }
   }

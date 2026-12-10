@@ -7,8 +7,11 @@ def get_campus_by_id(db: Session, campus_id: int):
     return db.query(Campus).filter(Campus.id == campus_id).first()
 
 
-def get_all_campuses(db: Session):
-    return db.query(Campus).all()
+def get_all_campuses(db: Session, active_only: bool = False):
+    query = db.query(Campus)
+    if active_only:
+        query = query.filter(Campus.is_active.is_(True))
+    return query.order_by(Campus.name.asc(), Campus.id.asc()).all()
 
 
 def create_campus(

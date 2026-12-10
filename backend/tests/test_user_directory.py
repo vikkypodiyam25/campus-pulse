@@ -55,3 +55,31 @@ def test_org_admin_directory_includes_users_across_campuses(client, db):
     assert {user["email"] for user in response.json()} == {
         "one@example.com", "two@example.com"
     }
+
+
+def test_student_campus_selection_is_saved_and_visible_to_admin(client, db):
+    from app.models.campus import Campus
+
+    campus = Campus(name="Dantewada Campus", organization="NavGurukul", is_active=True)
+    student = User(
+        name="Student", email="student@example.com", password_hash="unused",
+        role="student", campus_id=None, is_active=True,
+    )
+    db.add_all([campus, student])
+    db.commit()
+    db.refresh(campus)
+    db.refresh(student)
+
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=student.id, role="student", campus_id=None, is_active=True
+    )
+    assigned = client.post("/api/users/me/campus", json={"campus_id": campus.id})
+    assert assigned.status_code == 200
+    assert assigned.json()["campus_id"] == campus.id
+
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=99, role="org_admin", campus_id=None, is_active=True
+    )
+    directory = client.get("/api/users/")
+    saved_student = next(user for user in directory.json() if user["id"] == student.id)
+    assert saved_student["campus_id"] == campus.id
