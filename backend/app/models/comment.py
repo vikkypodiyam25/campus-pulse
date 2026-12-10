@@ -9,7 +9,7 @@ from sqlalchemy import (
     DateTime,
     func,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.database import Base
 
 class Comment(Base):
@@ -52,3 +52,9 @@ class Comment(Base):
         onupdate=func.now(),
         nullable=False
     )
+
+    author = relationship("User")
+
+    @property
+    def author_role(self) -> str | None:
+        return self.author.role if self.author else None

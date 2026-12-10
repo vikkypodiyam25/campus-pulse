@@ -27,7 +27,11 @@ export async function getProfile() {
 }
 
 export function logout() {
+  let profile = null;
+  try { profile = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null"); } catch { /* clear a malformed cached profile */ }
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(PROFILE_KEY);
-  window.location.href = "/login.html";
+  window.location.href = ["campus_admin", "org_admin"].includes(profile?.role)
+    ? "/admin-login/"
+    : "/student-login/";
 }

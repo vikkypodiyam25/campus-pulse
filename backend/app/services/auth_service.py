@@ -1,4 +1,5 @@
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 
 from app.crud.user import get_user_by_email, create_user
 from app.core.security import (
@@ -6,9 +7,11 @@ from app.core.security import (
     verify_password,
     create_access_token,
 )
+from app.utils.time_utils import utcnow
 
 
 def register_user(db: Session, name: str, email: str, password: str):
+    email = email.strip().lower()
     existing_user = get_user_by_email(db, email)
 
     if existing_user:
@@ -27,7 +30,12 @@ def register_user(db: Session, name: str, email: str, password: str):
 
 
 def login_user(db: Session, email: str, password: str):
-    user = get_user_by_email(db, email)
+    # Email addresses are case-insensitive for account lookup. Keep the
+    # password untouched because leading/trailing spaces may be intentional.
+    email = email.strip().lower()
+    from app.models.user import User
+
+    user = db.query(User).filter(func.lower(User.email) == email).first()
 
     if not user:
         raise ValueError("Invalid email or password")
@@ -37,7 +45,9 @@ def login_user(db: Session, email: str, password: str):
 
     if not verify_password(password, user.password_hash):
         raise ValueError("Invalid email or password")
-
+    user.login_count = (user.login_count or 0) + 1
+    user.last_login_at = utcnow()
+    db.commit()
     token = create_access_token({"sub": str(user.id)})
 
     return {
