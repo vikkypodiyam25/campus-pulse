@@ -17,10 +17,7 @@ from app.schemas.comment import (
     CommentUpdate,
 )
 
-router = APIRouter(
-    prefix="/issues",
-    tags=["Comments"]
-)
+router = APIRouter(prefix="/issues", tags=["Comments"])
 
 
 # Create a comment on an issue
