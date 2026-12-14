@@ -48,7 +48,9 @@ def login_user(db: Session, email: str, password: str):
     user.login_count = (user.login_count or 0) + 1
     user.last_login_at = utcnow()
     db.commit()
-    token = create_access_token({"sub": str(user.id)})
+    token = create_access_token({
+        "sub": str(user.id), "role": user.role, "campus_id": user.campus_id,
+    })
 
     return {
         "access_token": token,

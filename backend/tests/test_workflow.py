@@ -23,9 +23,10 @@ def make_issue(db, category, status=S.OPEN, **kw):
     return issue
 
 
-VALID = [(S.OPEN, S.IN_PROGRESS), (S.OPEN, S.CLOSED), (S.IN_PROGRESS, S.RESOLVED),
-         (S.IN_PROGRESS, S.OPEN), (S.RESOLVED, S.CLOSED), (S.RESOLVED, S.IN_PROGRESS)]
-INVALID = [(S.OPEN, S.RESOLVED), (S.IN_PROGRESS, S.CLOSED), (S.RESOLVED, S.OPEN),
+VALID = [(S.OPEN, S.ACKNOWLEDGED), (S.ACKNOWLEDGED, S.IN_PROGRESS), (S.IN_PROGRESS, S.RESOLVED),
+         (S.RESOLVED, S.CLOSED), (S.RESOLVED, S.OPEN)]
+INVALID = [(S.OPEN, S.IN_PROGRESS), (S.OPEN, S.CLOSED), (S.IN_PROGRESS, S.CLOSED),
+           (S.IN_PROGRESS, S.OPEN), (S.RESOLVED, S.IN_PROGRESS),
            (S.CLOSED, S.OPEN), (S.CLOSED, S.IN_PROGRESS), (S.CLOSED, S.RESOLVED)]
 
 
@@ -45,19 +46,20 @@ def test_closed_is_final():
 
 def test_status_change_writes_history_and_timestamps(db, category):
     issue = make_issue(db, category)
-    apply_status_change(db, issue, S.IN_PROGRESS, actor_id=9, note="Working on it")
-    apply_status_change(db, issue, S.RESOLVED, actor_id=9)
+    apply_status_change(db, issue, S.ACKNOWLEDGED, actor_id=9, note="We have received your report")
+    apply_status_change(db, issue, S.IN_PROGRESS, actor_id=9, note="Work has started")
+    apply_status_change(db, issue, S.RESOLVED, actor_id=9, note="The reported issue is fixed")
     assert issue.status == S.RESOLVED and issue.resolved_at is not None
     rows = crud.list_history(db, issue.id)
     assert [(r.old_status, r.new_status, r.changed_by_id) for r in rows] == [
-        (S.OPEN, S.IN_PROGRESS, 9), (S.IN_PROGRESS, S.RESOLVED, 9)]
-    assert rows[0].note == "Working on it"
+        (S.OPEN, S.ACKNOWLEDGED, 9), (S.ACKNOWLEDGED, S.IN_PROGRESS, 9), (S.IN_PROGRESS, S.RESOLVED, 9)]
+    assert rows[0].note == "We have received your report"
 
 
 def test_reopen_clears_resolved_at(db, category):
     issue = make_issue(db, category, status=S.IN_PROGRESS)
-    apply_status_change(db, issue, S.RESOLVED, actor_id=1)
-    apply_status_change(db, issue, S.IN_PROGRESS, actor_id=1)
+    apply_status_change(db, issue, S.RESOLVED, actor_id=1, note="Resolved after repair")
+    apply_status_change(db, issue, S.OPEN, actor_id=1, allow_owner_reopen=True)
     assert issue.resolved_at is None
 
 
@@ -65,7 +67,7 @@ def test_invalid_transition_is_atomic_no_history_no_change(db, category):
     issue = make_issue(db, category)
     with pytest.raises(HTTPException) as exc:
         apply_status_change(db, issue, S.RESOLVED, actor_id=1)
-    assert exc.value.status_code == 400
+    assert exc.value.status_code == 409
     assert db.get(Issue, issue.id).status == S.OPEN
     assert db.query(StatusHistory).count() == 0
 
@@ -74,8 +76,11 @@ def test_close_from_open_requires_note(db, category):
     issue = make_issue(db, category)
     with pytest.raises(HTTPException) as exc:
         apply_status_change(db, issue, S.CLOSED, actor_id=1)
-    assert exc.value.status_code == 400
-    apply_status_change(db, issue, S.CLOSED, actor_id=1, note="Duplicate of #3")
+    assert exc.value.status_code == 409
+    apply_status_change(db, issue, S.ACKNOWLEDGED, actor_id=1)
+    apply_status_change(db, issue, S.IN_PROGRESS, actor_id=1)
+    apply_status_change(db, issue, S.RESOLVED, actor_id=1, note="Issue fixed by campus")
+    apply_status_change(db, issue, S.CLOSED, actor_id=1)
     assert issue.status == S.CLOSED and issue.closed_at is not None
 
 
@@ -90,15 +95,17 @@ def test_api_status_flow_and_history(client, acting, category):
     created = client.post("/issues", json=issue_payload(category.id)).json()
     iid = created["id"]
     acting(user_id=2, role=Role.CAMPUS_ADMIN, campus_id=1)
-    r = client.patch(f"/issues/{iid}/status", json={"new_status": "in_progress", "note": "ok"})
+    r = client.patch(f"/issues/{iid}/status", json={"new_status": "acknowledged"})
+    assert r.status_code == 200 and r.json()["status"] == "acknowledged"
+    r = client.patch(f"/issues/{iid}/status", json={"new_status": "in_progress"})
     assert r.status_code == 200 and r.json()["status"] == "in_progress"
     bad = client.patch(f"/issues/{iid}/status", json={"new_status": "closed"})
-    assert bad.status_code == 400
+    assert bad.status_code == 409
     unknown = client.patch(f"/issues/{iid}/status", json={"new_status": "banana"})
     assert unknown.status_code == 422
     hist = client.get(f"/issues/{iid}/history").json()
     assert [(h["old_status"], h["new_status"]) for h in hist] == [
-        (None, "open"), ("open", "in_progress")]
+        (None, "open"), ("open", "acknowledged"), ("acknowledged", "in_progress")]
 
 
 def test_anonymous_issue_hides_creator_in_history(client, acting, category):
@@ -106,7 +113,7 @@ def test_anonymous_issue_hides_creator_in_history(client, acting, category):
     acting(user_id=2, role=Role.CAMPUS_ADMIN, campus_id=1)
     assert client.get(f"/issues/{iid}/history").json()[0]["changed_by_id"] is None
     acting(user_id=1)  # owner
-    assert client.get(f"/issues/{iid}/history").json()[0]["changed_by_id"] == 1
+    assert client.get(f"/issues/{iid}/history").json()[0]["changed_by_id"] is None
 
 
 # ---------- close_resolved script ----------

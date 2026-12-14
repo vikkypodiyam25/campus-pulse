@@ -7,10 +7,10 @@ from app.crud.comment import (
     delete_comment,
     get_comment_by_id,
     get_comments_by_issue,
-    count_comments_by_issue,
     update_comment,
 )
-from app.services.issue_service import get_visible_issue
+from app.services.issue_service import get_visible_issue, _can_manage
+from app.core.constants import Role
 
 from app.schemas.comment import (
     CommentCreate,
@@ -22,6 +22,19 @@ router = APIRouter(
     prefix="/issues",
     tags=["Comments"]
 )
+
+
+def comment_payload(issue, comment):
+    return {
+        "id": comment.id,
+        "issue_id": comment.issue_id,
+        "user_id": None if issue.is_anonymous and comment.user_id == issue.creator_id else comment.user_id,
+        "body": comment.body,
+        "author_role": comment.author_role,
+        "is_internal": comment.is_internal,
+        "created_at": comment.created_at,
+        "updated_at": comment.updated_at,
+    }
 
 
 # Create a comment on an issue
@@ -36,15 +49,19 @@ def add_comment(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user)
 ):
-    get_visible_issue(db, issue_id, current_user)
+    issue = get_visible_issue(db, issue_id, current_user)
+    if comment_data.is_internal and not _can_manage(current_user, issue):
+        raise HTTPException(status_code=403, detail="Only staff can create internal notes")
+    if issue.status == "closed":
+        raise HTTPException(status_code=409, detail="Comments cannot be added to a closed issue")
     comment = create_comment(
         db=db,
         issue_id=issue_id,
         user_id=current_user.id,
-        body=comment_data.body
+        body=comment_data.body,
+        is_internal=comment_data.is_internal,
     )
-
-    return comment
+    return comment_payload(issue, comment)
 
 
 # Get comments of an issue
@@ -59,34 +76,16 @@ def list_comments(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    get_visible_issue(db, issue_id, current_user)
+    issue = get_visible_issue(db, issue_id, current_user)
     comments = get_comments_by_issue(
         db=db,
         issue_id=issue_id,
         skip=skip,
-        limit=limit
+        limit=limit,
+        include_internal=_can_manage(current_user, issue),
     )
 
-    return comments
-
-
-# Get total comment count for an issue
-@router.get("/{issue_id}/comments/count")
-def get_comment_count(
-    issue_id: int,
-    db: Session = Depends(get_db),
-    current_user=Depends(get_current_user),
-):
-    get_visible_issue(db, issue_id, current_user)
-    total = count_comments_by_issue(
-        db=db,
-        issue_id=issue_id
-    )
-
-    return {
-        "issue_id": issue_id,
-        "total_comments": total
-    }
+    return [comment_payload(issue, comment) for comment in comments]
 
 
 @router.patch(
@@ -100,14 +99,17 @@ def edit_comment(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    get_visible_issue(db, issue_id, current_user)
+    issue = get_visible_issue(db, issue_id, current_user)
     comment = get_comment_by_id(db, comment_id)
     if comment is None or comment.issue_id != issue_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
     if comment.user_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only edit your own comments")
 
-    return update_comment(db, comment, comment_data.body)
+    if comment.is_internal and not _can_manage(current_user, issue):
+        raise HTTPException(status_code=404, detail="Comment not found")
+    comment = update_comment(db, comment, comment_data.body)
+    return comment_payload(issue, comment)
 
 
 @router.delete(
@@ -120,12 +122,14 @@ def remove_comment(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    get_visible_issue(db, issue_id, current_user)
+    issue = get_visible_issue(db, issue_id, current_user)
     comment = get_comment_by_id(db, comment_id)
     if comment is None or comment.issue_id != issue_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
     if comment.user_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only delete your own comments")
+    if comment.is_internal and not _can_manage(current_user, issue):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
 
     delete_comment(db, comment)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

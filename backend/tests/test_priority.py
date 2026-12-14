@@ -6,20 +6,20 @@ from app.services.priority_service import calculate_priority
 
 @pytest.mark.parametrize(
     "upvotes,expected",
-    [(0, Priority.LOW), (2, Priority.LOW), (3, Priority.MEDIUM), (9, Priority.MEDIUM),
-     (10, Priority.HIGH), (24, Priority.HIGH), (25, Priority.CRITICAL), (500, Priority.CRITICAL)],
+    [(0, Priority.LOW), (2, Priority.LOW), (3, Priority.LOW), (9, Priority.LOW),
+     (10, Priority.MEDIUM), (24, Priority.MEDIUM), (25, Priority.HIGH), (500, Priority.CRITICAL)],
 )
 def test_upvote_thresholds(upvotes, expected):
     assert calculate_priority(upvote_count=upvotes, age_days=0, category_name="Hostel") == expected
 
 
 def test_urgent_category_bumps_one_level():
-    assert calculate_priority(upvote_count=0, age_days=0, category_name="Campus Safety") == Priority.MEDIUM
-    assert calculate_priority(upvote_count=3, age_days=0, category_name="Health & Hygiene") == Priority.HIGH
+    assert calculate_priority(upvote_count=0, age_days=0, category_name="Safety") == Priority.CRITICAL
+    assert calculate_priority(upvote_count=3, age_days=0, category_name="Health & Hygiene") == Priority.CRITICAL
 
 
 def test_stale_issue_bumps_one_level():
-    assert calculate_priority(upvote_count=0, age_days=13, category_name="Mess") == Priority.LOW
+    assert calculate_priority(upvote_count=0, age_days=13, category_name="Mess") == Priority.MEDIUM
     assert calculate_priority(upvote_count=0, age_days=14, category_name="Mess") == Priority.MEDIUM
 
 

@@ -2,6 +2,7 @@
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user, get_db
@@ -10,11 +11,15 @@ from app.schemas.issue import (
     IssueUpdate, PriorityUpdate, StatusHistoryRead, StatusUpdate,
 )
 from app.services import issue_service
+from app.core.constants import Role
+from app.models.abuse_report import AbuseReport
+from app.models.reveal_log import RevealLog
+from app.models.user import User
+from app.schemas.issue import RevealRequest
 
 router = APIRouter(prefix="/issues", tags=["Issues"])
 
 
-# NOTE: fixed paths (/categories, /mine) hamesha /{issue_id} se PEHLE define karo.
 @router.get("/categories", response_model=List[CategoryRead])
 def list_categories(include_inactive: bool = False, db: Session = Depends(get_db),
                     user=Depends(get_current_user)):
@@ -90,6 +95,12 @@ def change_status(issue_id: int, data: StatusUpdate, db: Session = Depends(get_d
     return issue_service.change_status(db, issue_id, data, user)
 
 
+@router.post("/{issue_id}/merge/{target_id}", response_model=IssueRead)
+def merge_issue(issue_id: int, target_id: int, db: Session = Depends(get_db),
+                user=Depends(get_current_user)):
+    return issue_service.merge_issue(db, issue_id, target_id, user)
+
+
 @router.patch("/{issue_id}/priority", response_model=IssueRead)
 def set_priority(issue_id: int, data: PriorityUpdate, db: Session = Depends(get_db),
                  user=Depends(get_current_user)):
@@ -105,3 +116,24 @@ def recalculate_priority(issue_id: int, db: Session = Depends(get_db),
 @router.get("/{issue_id}/history", response_model=List[StatusHistoryRead])
 def issue_history(issue_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
     return issue_service.get_history(db, issue_id, user)
+
+
+@router.post("/{issue_id}/reveal-reporter")
+def reveal_reporter(issue_id: int, data: RevealRequest, db: Session = Depends(get_db),
+                    user=Depends(get_current_user)):
+    if user.role != Role.ORG_ADMIN:
+        raise HTTPException(status_code=403, detail="Only org admin can reveal a reporter")
+    issue = issue_service.get_visible_issue(db, issue_id, user)
+    if not issue.is_anonymous:
+        raise HTTPException(status_code=409, detail="This report is not anonymous")
+    if not db.query(AbuseReport).filter(AbuseReport.issue_id == issue_id).first():
+        raise HTTPException(status_code=403, detail="An abuse report is required before revealing the reporter")
+    db.add(RevealLog(issue_id=issue_id, revealed_by_id=user.id, reason=data.reason))
+    db.commit()
+    reporter = db.query(User).filter(User.id == issue.creator_id).first()
+    return {
+        "issue_id": issue_id,
+        "reporter_id": issue.creator_id,
+        "reporter_name": reporter.name if reporter else None,
+        "reason": data.reason,
+    }

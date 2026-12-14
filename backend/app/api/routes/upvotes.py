@@ -11,6 +11,7 @@ from app.crud.upvote import (
 from app.db.database import get_db
 from app.api.dependencies import get_current_user
 from app.services.issue_service import get_visible_issue
+from app.core.constants import IssueStatus, Role
 
 
 router = APIRouter(
@@ -25,7 +26,13 @@ def add_upvote(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user)
 ):
-    get_visible_issue(db, issue_id, current_user)
+    if current_user.role != Role.STUDENT:
+        raise HTTPException(status_code=403, detail="Only members can upvote issues")
+    issue = get_visible_issue(db, issue_id, current_user)
+    if issue.creator_id == current_user.id:
+        raise HTTPException(status_code=409, detail="You cannot upvote your own issue")
+    if issue.status in (IssueStatus.RESOLVED, IssueStatus.CLOSED, IssueStatus.MERGED):
+        raise HTTPException(status_code=409, detail="This issue is no longer accepting upvotes")
     upvote = create_upvote(
         db=db,
         user_id=current_user.id,
@@ -50,6 +57,8 @@ def remove_upvote(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user)
 ):
+    if current_user.role != Role.STUDENT:
+        raise HTTPException(status_code=403, detail="Only members can remove their upvotes")
     get_visible_issue(db, issue_id, current_user)
     deleted = delete_upvote(
         db=db,

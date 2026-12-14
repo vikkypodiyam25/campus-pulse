@@ -1,7 +1,7 @@
 import { getProfile, login, logout, register } from "./services/auth-service.js";
 import { PROFILE_KEY, TOKEN_KEY } from "./config/api-config.js";
 import { approveCampusRequest, createCampus, listCampusRequests, listCampuses, requestCampus, updateCampus } from "./services/campus-service.js";
-import { listUsers, removeUser, updateUser } from "./services/admin-service.js";
+import { getWeeklyReport, listEscalations, listUsers, removeUser, updateUser } from "./services/admin-service.js";
 import { escalateReport, listReports, reviewReport } from "./services/report-service.js";
 import { apiRequest } from "./services/api.js";
 import {
@@ -15,6 +15,8 @@ import {
   listIssues,
   listMyIssues,
   reportIssue,
+  mergeIssue,
+  revealReporter,
   updateIssue,
   updateIssuePriority,
   updateIssueStatus,
@@ -23,11 +25,12 @@ import {
 
 const app = document.querySelector("#app");
 const page = document.body.dataset.page || "landing";
-const statuses = ["open", "in_progress", "resolved", "closed", "merged"];
+const statuses = ["open", "acknowledged", "in_progress", "resolved", "closed", "merged"];
 const statusTransitions = {
-  open: ["in_progress", "closed"],
-  in_progress: ["open", "resolved"],
-  resolved: ["in_progress", "closed"],
+  open: ["acknowledged"],
+  acknowledged: ["in_progress"],
+  in_progress: ["resolved"],
+  resolved: ["open", "closed"],
   closed: [],
   merged: [],
 };
@@ -112,26 +115,26 @@ function siteSidebar(profile, active) {
   const links = profile.role === "student"
     ? [
       ["/pages/student/dashboard.html", "Overview", "⌂"],
-      ["/pages/student/all-issues.html", "Explore issues", "◉"],
-      ["/pages/student/my-issues.html", "My reports", "▤"],
+      ["/pages/student/all-issues.html", "Explore issues", "O"],
+      ["/pages/student/my-issues.html", "My reports", "="],
       ["/pages/student/create-issue.html", "Report an issue", "+"],
       ["/pages/student/profile.html", "My profile", "○"],
     ]
     : profile.role === "campus_admin"
       ? [
         ["/pages/campus-admin/dashboard.html", "Overview", "⌂"],
-        ["/pages/campus-admin/issue-queue.html", "Issue queue", "▤"],
+        ["/pages/campus-admin/issue-queue.html", "Issue queue", "="],
         ["/pages/org-admin/manage-users.html", "Campus users", "Users"],
-        ["/pages/campus-admin/manage-issues.html", "Manage issues", "◉"],
+        ["/pages/campus-admin/manage-issues.html", "Manage issues", "O"],
         ["/pages/campus-admin/campus-reports.html", "Campus reports", "▥"],
       ]
       : [
         ["/pages/org-admin/dashboard.html", "Overview", "⌂"],
-        ["/pages/campus-admin/manage-issues.html", "Manage issues", "◉"],
+        ["/pages/campus-admin/manage-issues.html", "Manage issues", "O"],
         ["/pages/org-admin/manage-users.html", "Campus users", "♙"],
         ["/pages/org-admin/manage-campuses.html", "Campuses", "⌂"],
         ["/pages/org-admin/campus-analytics.html", "Analytics", "▥"],
-        ["/pages/org-admin/escalations.html", "Escalations", "↗"],
+        ["/pages/org-admin/escalations.html", "Escalations", ">"],
         ["/pages/org-admin/moderation.html", "Moderation", "⚑"],
       ];
   return `<aside class="sidebar"><div class="sidebar-label">WORKSPACE</div>${links.map(([href, label, icon]) =>
@@ -149,16 +152,16 @@ function pageHeading(eyebrow, title, description, action = "") {
 
 function issueCard(issue, isAdmin = false, allowSupport = false) {
   const excerpt = (issue.description || "").slice(0, 150);
-  const isPrivateDraft = issue.campus_id == null;
-  const statusChoices = allowedStatusOptions(issue.status);
+  const isOrganizationWide = issue.campus_id == null;
+  const statusChoices = allowedStatusOptions(issue.status).filter((value) => !(isAdmin && issue.status === "resolved" && value === "open"));
   const canUpdateStatus = statusChoices.length > 1;
   return `<article class="issue-card">
-    <div class="issue-card-top">${isPrivateDraft ? `<span class="pill">Private draft</span>` : statusPill(issue.status)}${priorityPill(issue.priority)}</div>
+    <div class="issue-card-top">${statusPill(issue.status)}${isOrganizationWide ? `<span class="pill">Organization-wide</span>` : ""}${priorityPill(issue.priority)}${issue.is_overdue ? `<span class="pill status-closed">Overdue</span>` : ""}${issue.is_escalated ? `<span class="pill status-closed" title="${escapeHtml(issue.escalation_reason || "Escalated")}">Escalated</span>` : ""}${issue.priority_score ? `<span class="pill">Score ${Number(issue.priority_score).toFixed(1)}</span>` : ""}</div>
     <a class="issue-title" href="/pages/student/issue-details.html?id=${encodeURIComponent(issue.id)}">${escapeHtml(issue.title)}</a>
     <p class="issue-excerpt">${escapeHtml(excerpt)}${issue.description?.length > 150 ? "…" : ""}</p>
     <div class="issue-meta"><span>${escapeHtml(issue.category_name || `Category ${issue.category_id}`)}</span><span>${date(issue.created_at)}</span></div>
-    ${isAdmin ? `<form class="inline-update" data-form="issue-status" data-issue-id="${escapeHtml(issue.id)}" data-current-status="${escapeHtml(issue.status)}"><label class="sr-only" for="status-${escapeHtml(issue.id)}">Change issue status</label><select id="status-${escapeHtml(issue.id)}" name="new_status" ${canUpdateStatus ? "" : "disabled"}>${optionList(statusChoices, issue.status)}</select><input name="note" aria-label="Update note" placeholder="Note (required to close an open issue)" ${canUpdateStatus ? "" : "disabled"}><button class="button button-small" type="submit" ${canUpdateStatus ? "" : "disabled"}>${canUpdateStatus ? "Update status" : "No further changes"}</button></form>` : ""}
-    ${allowSupport && !isPrivateDraft ? `<div class="issue-card-actions"><a class="button button-outline button-small" href="/pages/student/issue-details.html?id=${encodeURIComponent(issue.id)}">Same issue? Open and support it</a></div>` : ""}
+    ${isAdmin ? `<form class="inline-update" data-form="issue-status" data-issue-id="${escapeHtml(issue.id)}" data-current-status="${escapeHtml(issue.status)}"><label class="sr-only" for="status-${escapeHtml(issue.id)}">Change issue status</label><select id="status-${escapeHtml(issue.id)}" name="new_status" ${canUpdateStatus ? "" : "disabled"}>${optionList(statusChoices, issue.status)}</select><input name="note" aria-label="Update note" placeholder="Optional update note" ${canUpdateStatus ? "" : "disabled"}><button class="button button-small" type="submit" ${canUpdateStatus ? "" : "disabled"}>${canUpdateStatus ? "Update status" : "No further changes"}</button></form>` : ""}
+    ${allowSupport ? `<div class="issue-card-actions"><a class="button button-outline button-small" href="/pages/student/issue-details.html?id=${encodeURIComponent(issue.id)}">Same issue? Open and support it</a></div>` : ""}
   </article>`;
 }
 
@@ -177,84 +180,79 @@ function renderLanding() {
       <div class="landing-links">
         <span class="landing-project-label">A student-powered campus project</span>
           <a href="/student-login/">Log in</a>
-        <a class="button button-dark" href="/register.html">Join your campus <span aria-hidden="true">↗</span></a>
+        <a class="button button-dark" href="/register.html">Join your campus <span aria-hidden="true">></span></a>
       </div>
     </header>
 
     <main class="landing-main">
       <section class="campus-hero">
         <div class="campus-hero-copy">
-          <span class="campus-label"><span class="campus-label-mark">N</span> Made for NavGurukul campuses</span>
+          <span class="campus-label"><span class="campus-label-mark">CP</span> A better way to care for campus</span>
           <p class="campus-kicker">NOTICE IT. REPORT IT. IMPROVE IT.</p>
           <h1>Your campus.<br>Your voice.<br><span>Real progress.</span></h1>
-          <p class="campus-hero-description">A simple place for students to report campus issues, support one another, and follow every update from the campus team.</p>
+          <p class="campus-hero-description">One trusted place to report campus issues, bring your community together, and follow every update from your campus team.</p>
           <div class="hero-actions">
-            <a class="button campus-primary-button button-large" href="/register.html">Report a campus issue <span aria-hidden="true">↗</span></a>
+            <a class="button campus-primary-button button-large" href="/register.html">Report a campus issue <span aria-hidden="true">></span></a>
             <a class="campus-text-link" href="/student-login/">Already part of the community? Log in</a>
           </div>
-          <div class="campus-proof"><span class="proof-check">✓</span><span>Built around everyday campus life: facilities, hostels, classrooms, and shared spaces.</span></div>
+          <div class="campus-proof"><span class="proof-check">OK</span><span>Built around everyday campus life: facilities, hostels, classrooms, and shared spaces.</span></div>
         </div>
 
-        <div class="campus-hero-visual" aria-label="Campus community at NavGurukul">
+        <div class="campus-hero-visual" aria-label="Campus Pulse reporting dashboard preview">
           <div class="visual-orbit visual-orbit-one"></div><div class="visual-orbit visual-orbit-two"></div>
-          <div class="hero-photo-backdrop"><img src="https://static.wixstatic.com/media/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg/v1/fill/w_900%2Ch_680%2Cal_c%2Cq_85/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg" alt="NavGurukul students learning together"></div>
-          <div class="hero-note hero-note-top"><span class="hero-note-icon">✦</span><span><b>Our campus, our voice</b><small>Small changes start together</small></span></div>
-          <div class="hero-note hero-note-bottom"><span class="hero-note-pulse"></span><span><b>Campus Pulse</b><small>Ideas into action</small></span><span class="hero-note-arrow">↗</span></div>
           <div class="campus-photo-stack">
-            <figure class="campus-photo campus-photo-main"><img src="https://static.wixstatic.com/media/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg/v1/fill/w_900%2Ch_680%2Cal_c%2Cq_85/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg" alt="NavGurukul students learning together" fetchpriority="high"><figcaption>Learning, growing, building together <span>✦</span></figcaption></figure>
-            <figure class="campus-photo campus-photo-small campus-photo-two"><img src="https://static.wixstatic.com/media/1398bd_fc56a93e69b245fc851dc98f134401cf~mv2.jpg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_fc56a93e69b245fc851dc98f134401cf~mv2.jpg" alt="Students sharing a study space" loading="lazy"></figure>
-            <figure class="campus-photo campus-photo-small campus-photo-three"><img src="https://static.wixstatic.com/media/1398bd_af43eff940c54d40ab52f96b85a254e5~mv2.jpg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_af43eff940c54d40ab52f96b85a254e5~mv2.jpg" alt="NavGurukul campus community" loading="lazy"></figure>
-            <figure class="campus-photo campus-photo-small campus-photo-four"><img src="https://static.wixstatic.com/media/1398bd_715f9634e31943e59a44243f1986d4fd~mv2.jpeg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_715f9634e31943e59a44243f1986d4fd~mv2.jpeg" alt="Students taking part in campus activities" loading="lazy"></figure>
-            <figure class="campus-photo campus-photo-small campus-photo-five"><img src="https://static.wixstatic.com/media/1398bd_21df7b0dec624a7a87449fc9d78e6816~mv2.jpg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_21df7b0dec624a7a87449fc9d78e6816~mv2.jpg" alt="A NavGurukul student learning with peers" loading="lazy"></figure>
-            <div class="campus-photo-sticker"><span>NG</span><small>one campus<br>one community</small></div>
+            <div class="pulse-preview-window">
+              <div class="pulse-preview-top"><span class="preview-brand"><i>cp</i> Campus Pulse</span><span class="preview-campus"><b></b> Your campus</span></div>
+              <div class="pulse-preview-title"><div><small>COMMUNITY OVERVIEW</small><strong>Campus, in the loop.</strong></div><span aria-hidden="true">↗</span></div>
+              <div class="preview-stat-row"><div><span>Open reports</span><strong>Track issues</strong><i>View current status</i></div><div><span>Campus voice</span><strong>Support together</strong><i>Upvotes &amp; comments</i></div></div>
+              <div class="preview-issue"><span class="preview-issue-icon">⌂</span><span><b>Everyday campus issues</b><small>Report · Discuss · Follow progress</small></span><em>In progress</em></div>
+              <div class="preview-progress"><span></span></div><div class="preview-progress-caption"><span>Reported</span><span>Campus team update</span></div>
+            </div>
+            <div class="campus-photo-sticker"><span>CP</span><small>your campus<br>your community</small></div>
           </div>
-          <span class="visual-note">Life at NavGurukul</span>
-        </div>
+          <span class="visual-note">A clearer path from report to resolution</span>        </div>
       </section>
 
-      <section class="campus-gallery-section">
-        <div class="campus-gallery-heading"><div><p class="eyebrow">A CAMPUS THAT FEELS LIKE COMMUNITY</p><h2>Made of people, ideas<br>and little everyday wins.</h2></div><p>A glimpse of NavGurukul learners and their shared spaces.</p></div>
-        <div class="campus-gallery" aria-label="NavGurukul campus gallery">
-          <figure class="gallery-photo gallery-photo-wide"><img src="https://static.wixstatic.com/media/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg/v1/fill/w_900%2Ch_680%2Cal_c%2Cq_85/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg" alt="NavGurukul students learning together" loading="lazy"><figcaption>Learn together</figcaption></figure>
-          <figure class="gallery-photo"><img src="https://static.wixstatic.com/media/1398bd_fc56a93e69b245fc851dc98f134401cf~mv2.jpg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_fc56a93e69b245fc851dc98f134401cf~mv2.jpg" alt="Students sharing a study space" loading="lazy"><figcaption>Share ideas</figcaption></figure>
-          <figure class="gallery-photo"><img src="https://static.wixstatic.com/media/1398bd_af43eff940c54d40ab52f96b85a254e5~mv2.jpg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_af43eff940c54d40ab52f96b85a254e5~mv2.jpg" alt="NavGurukul students and campus activities" loading="lazy"><figcaption>Build community</figcaption></figure>
-          <figure class="gallery-photo"><img src="https://static.wixstatic.com/media/1398bd_715f9634e31943e59a44243f1986d4fd~mv2.jpeg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_715f9634e31943e59a44243f1986d4fd~mv2.jpeg" alt="Students at a NavGurukul learning program" loading="lazy"><figcaption>Keep learning</figcaption></figure>
-          <figure class="gallery-photo gallery-photo-tall"><img src="https://static.wixstatic.com/media/1398bd_21df7b0dec624a7a87449fc9d78e6816~mv2.jpg/v1/fill/w_600%2Ch_430%2Cal_c%2Cq_85/1398bd_21df7b0dec624a7a87449fc9d78e6816~mv2.jpg" alt="Students learning with their peers" loading="lazy"><figcaption>Grow together</figcaption></figure>
+      <section class="campus-gallery-section campus-features-section">
+        <div class="campus-gallery-heading"><div><p class="eyebrow">ONE CONNECTED CAMPUS WORKSPACE</p><h2>From the first report<br>to the final update.</h2></div><p>Useful tools for students, campus administrators, and organization teams.</p></div>
+        <div class="feature-card-grid">
+          <article class="feature-card"><span class="feature-icon" aria-hidden="true">＋</span><small>FOR STUDENTS</small><h3>Report with confidence</h3><p>Share an issue publicly or anonymously, choose a category, and submit it directly to your own campus.</p><a href="/register.html">Create an account <span aria-hidden="true">↗</span></a></article>
+          <article class="feature-card"><span class="feature-icon" aria-hidden="true">♡</span><small>FOR THE COMMUNITY</small><h3>Find and support issues</h3><p>Search and filter campus reports, add comments, upvote shared concerns, and see their full status history.</p><a href="/student-login/">Explore your workspace <span aria-hidden="true">↗</span></a></article>
+          <article class="feature-card"><span class="feature-icon" aria-hidden="true">↗</span><small>FOR CAMPUS TEAMS</small><h3>Move work forward</h3><p>Review a focused issue queue, update priorities, and keep students informed as work progresses.</p><a href="/admin-login/">Admin sign in <span aria-hidden="true">↗</span></a></article>
+          <article class="feature-card feature-card-wide"><span class="feature-icon" aria-hidden="true">▦</span><small>FOR ORGANIZATION ADMINS</small><h3>Manage the network</h3><p>Register campuses, review campus requests and reports, manage users, and track escalations from one workspace.</p><a href="/admin-login/">Open the admin workspace <span aria-hidden="true">↗</span></a></article>
         </div>
-        <p class="gallery-credit">Photos from <a href="https://www.navgurukul.org/" target="_blank" rel="noreferrer">NavGurukul</a></p>
       </section>
-
-      <section class="campus-quote-band"><span class="quote-mark">“</span><p>Better campus life starts when <em>every voice can be heard.</em></p><span class="quote-campus">CAMPUS PULSE <i>×</i> NAVGURUKUL</span></section>
+      <section class="campus-quote-band"><span class="quote-mark">"</span><p>Better campus life starts when <em>every voice can be heard.</em></p><span class="quote-campus">CAMPUS PULSE · YOUR CAMPUS</span></section>
 
       <section class="campus-flow-section">
-        <div class="campus-section-heading"><p class="eyebrow">HOW CAMPUS PULSE WORKS</p><h2>From “someone should fix this”<br>to “here’s what happened.”</h2><p>Every report has a clear next step, so campus concerns are easier to raise and follow.</p></div>
+        <div class="campus-section-heading"><p class="eyebrow">HOW CAMPUS PULSE WORKS</p><h2>From "someone should fix this"<br>to "here's what happened."</h2><p>Every report has a clear next step, so campus concerns are easier to raise and follow.</p></div>
         <div class="campus-flow-grid">
-          <article class="campus-flow-card"><span class="flow-number">01 / SPEAK UP</span><span class="flow-icon flow-report">＋</span><h3>See something?</h3><p>Share a clear report with the place and details your campus team needs.</p><span class="flow-doodle">01</span></article>
-          <article class="campus-flow-card"><span class="flow-number">02 / COME TOGETHER</span><span class="flow-icon flow-support">♡</span><h3>Bring people in.</h3><p>Support and discuss the reports that matter to your community.</p><span class="flow-doodle">02</span></article>
-          <article class="campus-flow-card"><span class="flow-number">03 / MOVE FORWARD</span><span class="flow-icon flow-track">↗</span><h3>Watch change happen.</h3><p>Follow updates as a concern moves from reported to resolved.</p><span class="flow-doodle">03</span></article>
+          <article class="campus-flow-card"><span class="flow-number">01 / SPEAK UP</span><span class="flow-icon flow-report">+</span><h3>See something?</h3><p>Choose a category, add the details, and report with your name or anonymously.</p><span class="flow-doodle">01</span></article>
+          <article class="campus-flow-card"><span class="flow-number">02 / COME TOGETHER</span><span class="flow-icon flow-support">heart</span><h3>Bring people in.</h3><p>Find similar reports, add context, comment, and upvote issues that affect you.</p><span class="flow-doodle">02</span></article>
+          <article class="campus-flow-card"><span class="flow-number">03 / MOVE FORWARD</span><span class="flow-icon flow-track">></span><h3>Watch change happen.</h3><p>Follow status history as your campus team reviews and resolves a report.</p><span class="flow-doodle">03</span></article>
         </div>
       </section>
 
       <section class="campus-purpose">
-        <div><p class="eyebrow">MADE FOR CAMPUS LIFE</p><h2>Small campus fixes<br>make a big difference.</h2><p>From a broken tap to a safer walkway, Campus Pulse gives students and campus teams one shared place to move issues forward.</p><a class="campus-purpose-link" href="/register.html">Be part of the change <span aria-hidden="true">↗</span></a></div>
-        <div class="purpose-list"><div><span class="purpose-mark">01</span><span><strong>Students speak up</strong><small>Report with your name or anonymously.</small></span></div><div><span class="purpose-mark">02</span><span><strong>Campus teams respond</strong><small>Keep status and priority updates visible.</small></span></div><div><span class="purpose-mark">03</span><span><strong>Everyone follows along</strong><small>Build trust through clear progress.</small></span></div></div>
+        <div><p class="eyebrow">MADE FOR CAMPUS LIFE</p><h2>Small campus fixes<br>make a big difference.</h2><p>From a broken tap to a safer walkway, Campus Pulse gives students and campus teams one shared place to move issues forward.</p><a class="campus-purpose-link" href="/register.html">Be part of the change <span aria-hidden="true">></span></a></div>
+        <div class="purpose-list"><div><span class="purpose-mark">01</span><span><strong>Students speak up</strong><small>Submit reports to your linked campus, publicly or anonymously.</small></span></div><div><span class="purpose-mark">02</span><span><strong>Campus teams respond</strong><small>Manage issue queues, priorities, and status updates.</small></span></div><div><span class="purpose-mark">03</span><span><strong>Everyone follows along</strong><small>Review reports, manage campuses and users, and handle escalations.</small></span></div></div>
       </section>
 
-      <section class="bottom-cta campus-bottom-cta"><div><p class="eyebrow">YOUR CAMPUS IS A COMMUNITY</p><h2>See something? Start here.</h2><p>Make your campus voice part of the conversation.</p></div><a class="button campus-primary-button button-large" href="/register.html">Join Campus Pulse <span aria-hidden="true">↗</span></a></section>
+      <section class="bottom-cta campus-bottom-cta"><div><p class="eyebrow">YOUR CAMPUS IS A COMMUNITY</p><h2>See something? Start here.</h2><p>Make your campus voice part of the conversation.</p></div><a class="button campus-primary-button button-large" href="/register.html">Join Campus Pulse <span aria-hidden="true">></span></a></section>
     </main>
 
-    <footer class="landing-footer"><a class="brand" href="/"><span class="brand-mark">cp</span><span>campus<span class="brand-light">pulse</span></span></a><span>Campus Pulse · A student-powered campus project</span><span>© Campus Pulse</span></footer>`;
+    <footer class="landing-footer"><a class="brand" href="/"><span class="brand-mark">cp</span><span>campus<span class="brand-light">pulse</span></span></a><span>Campus Pulse · A clearer way to improve campus life</span><span>Campus Pulse</span></footer>`;
 }
 function renderAuth(kind) {
   const isLogin = kind === "login" || kind === "admin-login";
   const isAdminLogin = kind === "admin-login";
-  const heading = isAdminLogin ? "Welcome back<br>to the <em>team.</em>" : isLogin ? "Welcome back<br>to your <em>community.</em>" : "Let’s make<br>campus <em>better.</em>";
+  const heading = isAdminLogin ? "Welcome back<br>to the <em>team.</em>" : isLogin ? "Welcome back<br>to your <em>community.</em>" : "Let's make<br>campus <em>better.</em>";
   const formTitle = isAdminLogin ? "Admin sign in" : isLogin ? "Log in to Campus Pulse" : "Create your account";
   const intro = isAdminLogin ? "For campus administrators and organization admins." : isLogin ? "Pick up where you left off." : "Join your campus community and make your voice count.";
   const switchLinks = isAdminLogin
     ? `<p class="auth-switch">Student? <a href="/student-login/">Go to student sign in</a></p>`
     : `<p class="auth-switch">${isLogin ? "New to Campus Pulse?" : "Already have an account?"} <a href="${isLogin ? "/register.html" : "/student-login/"}">${isLogin ? "Create an account" : "Log in"}</a></p>${kind === "login" ? `<p class="auth-switch admin-login-link">Campus team? <a href="/admin-login/">Admin sign in</a></p>` : ""}`;
-  app.innerHTML = `<main class="auth-page ${isAdminLogin ? "admin-auth-page" : ""}"><section class="auth-visual"><a class="brand brand-on-dark" href="/"><span class="brand-mark">cp</span><span>campus<span class="brand-light">pulse</span></span></a><div class="auth-visual-copy"><p class="eyebrow">${isAdminLogin ? "CAMPUS TEAM WORKSPACE" : "YOUR CAMPUS, IN THE LOOP"}</p><h1>${heading}</h1><p>${isAdminLogin ? "Sign in with your campus or organization administrator account to manage reports and follow campus progress." : "Small actions add up. Stay connected to the issues and improvements shaping campus life."}</p><div class="auth-decoration"><span>✳</span><span>●</span><span>↗</span><div></div></div><div class="auth-photo-collage"><img class="auth-photo-main" src="https://static.wixstatic.com/media/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg/v1/fill/w_720%2Ch_540%2Cal_c%2Cq_80/1398bd_8e2a842fd3dc4a499ea45fb5df785f56~mv2.jpg" alt="NavGurukul learners" loading="lazy"><img class="auth-photo-overlap" src="https://static.wixstatic.com/media/1398bd_fc56a93e69b245fc851dc98f134401cf~mv2.jpg/v1/fill/w_400%2Ch_300%2Cal_c%2Cq_80/1398bd_fc56a93e69b245fc851dc98f134401cf~mv2.jpg" alt="Students studying together" loading="lazy"><span>NavGurukul · Learn together</span></div></div><div class="auth-foot">A little better, every day.</div></section><section class="auth-form-wrap"><a class="auth-back" href="/">← Back to home</a><div class="auth-form-card"><p class="eyebrow">${isAdminLogin ? "ADMIN ACCESS" : isLogin ? "GOOD TO SEE YOU" : "GET STARTED"}</p><h2>${formTitle}</h2><p class="form-intro">${intro}</p>${isAdminLogin ? `<div class="admin-access-note"><span>⌑</span><span><strong>Authorized admins only</strong><small>We check your account role before opening the workspace.</small></span></div>` : ""}<div data-message></div><form data-form="${kind}" class="stack-form">${isLogin ? "" : `<label>Your name<input name="name" autocomplete="name" minlength="2" maxlength="100" placeholder="e.g. Alex Morgan" required></label>`}<label>Email address<input name="email" type="email" autocomplete="email" placeholder="you@campus.edu" required></label><label>Password<span class="password-field"><input name="password" type="password" autocomplete="${isLogin ? "current-password" : "new-password"}" minlength="${isLogin ? "1" : "8"}" placeholder="${isLogin ? "Enter your password" : "At least 8 characters"}" required><button class="password-toggle" type="button" data-action="toggle-password" aria-label="Show password" aria-pressed="false">Show</button></span></label><button class="button button-dark button-full button-large" type="submit">${isAdminLogin ? "Sign in to admin workspace" : isLogin ? "Log in" : "Create account"} <span aria-hidden="true">↗</span></button></form>${switchLinks}<p class="auth-privacy">By continuing, you agree to use Campus Pulse respectfully and constructively.</p></div></section></main>`;
+  app.innerHTML = `<main class="auth-page ${isAdminLogin ? "admin-auth-page" : ""}"><section class="auth-visual"><a class="brand brand-on-dark" href="/"><span class="brand-mark">cp</span><span>campus<span class="brand-light">pulse</span></span></a><div class="auth-visual-copy"><p class="eyebrow">${isAdminLogin ? "CAMPUS TEAM WORKSPACE" : "YOUR CAMPUS, IN THE LOOP"}</p><h1>${heading}</h1><p>${isAdminLogin ? "Sign in with your campus or organization administrator account to manage reports and follow campus progress." : "Report issues, support your community, and stay connected to the improvements shaping campus life."}</p><div class="auth-decoration"><span>✳</span><span>●</span><span>></span><div></div></div><div class="auth-feature-note"><span aria-hidden="true">↗</span><strong>One shared space for campus change</strong><small>Reports · Community · Progress</small></div></div><div class="auth-foot">A little better, every day.</div></section><section class="auth-form-wrap"><a class="auth-back" href="/">← Back to home</a><div class="auth-form-card"><p class="eyebrow">${isAdminLogin ? "ADMIN ACCESS" : isLogin ? "GOOD TO SEE YOU" : "GET STARTED"}</p><h2>${formTitle}</h2><p class="form-intro">${intro}</p>${isAdminLogin ? `<div class="admin-access-note"><span>⌑</span><span><strong>Authorized admins only</strong><small>We check your account role before opening the workspace.</small></span></div>` : ""}<div data-message></div><form data-form="${kind}" class="stack-form">${isLogin ? "" : `<label>Your name<input name="name" autocomplete="name" minlength="2" maxlength="100" placeholder="e.g. Alex Morgan" required></label>`}<label>Email address<input name="email" type="email" autocomplete="email" placeholder="you@campus.edu" required></label><label>Password<span class="password-field"><input name="password" type="password" autocomplete="${isLogin ? "current-password" : "new-password"}" minlength="${isLogin ? "1" : "8"}" placeholder="${isLogin ? "Enter your password" : "At least 8 characters"}" required><button class="password-toggle" type="button" data-action="toggle-password" aria-label="Show password" aria-pressed="false">Show</button></span></label><button class="button button-dark button-full button-large" type="submit">${isAdminLogin ? "Sign in to admin workspace" : isLogin ? "Log in" : "Create account"} <span aria-hidden="true">></span></button></form>${switchLinks}<p class="auth-privacy">By continuing, you agree to use Campus Pulse respectfully and constructively.</p></div></section></main>`;
 }
 async function renderStudentDashboard(profile, result) {
   const noCampus = !profile.campus_id;
@@ -287,12 +285,12 @@ async function renderStudentDashboard(profile, result) {
   const firstName = (profile.name || "there").split(" ")[0];
   const action = `<a class="button button-dark" href="/pages/student/create-issue.html">Report an issue <span>&rarr;</span></a>`;
   const reportInsights = !noCampus ? `<section class="report-insights"><div class="insight-copy"><p class="eyebrow">AT A GLANCE</p><h2>Your reports, in motion</h2><p>Track what is waiting, being handled, and resolved.</p><a href="/pages/student/my-issues.html" class="text-link">Open report tracker <span>&rarr;</span></a></div><div class="insight-chart" role="img" aria-label="${openCount} open, ${workingCount} in progress, ${resolvedCount} resolved reports"><div class="insight-ring" style="--chart-stops: conic-gradient(${progressStops})"><strong>${ownItems.length}</strong><small>reports</small></div><div class="insight-legend"><span><i class="legend-open"></i>Waiting <b>${openCount}</b></span><span><i class="legend-work"></i>In progress <b>${workingCount}</b></span><span><i class="legend-done"></i>Resolved <b>${resolvedCount}</b></span></div></div></section>` : "";
-  const quickActions = `<section class="dashboard-quick-actions student-actions" aria-label="Your actions"><a href="/pages/student/create-issue.html"><span class="quick-action-icon">New</span><span><strong>Report an issue</strong><small>${noCampus ? "Save a private report until your campus is linked" : "Tell the campus team what needs attention"}</small></span><b>&rarr;</b></a><a href="/pages/student/my-issues.html"><span class="quick-action-icon">Mine</span><span><strong>Track my reports</strong><small>See status changes and admin responses</small></span><b>&rarr;</b></a></section>`;
-  const campusSetup = noCampus ? `<section class="campus-setup-card"><div class="campus-setup-icon">!</div><div class="campus-setup-copy"><p class="eyebrow">PRIVATE UNTIL CAMPUS SETUP</p><h2>Your account needs a campus link</h2><p>You can save reports now. They stay private to you until you choose an active campus.</p><div class="campus-setup-meta"><span><strong>Your email</strong>${escapeHtml(profile.email || "Not available")}</span><span><strong>Your user ID</strong>${escapeHtml(String(profile.id ?? "Not available"))}</span></div><a class="button button-dark" href="/pages/student/create-issue.html">Write a report <span>&rarr;</span></a></div></section>` : "";
+  const quickActions = `<section class="dashboard-quick-actions student-actions" aria-label="Your actions"><a href="/pages/student/create-issue.html"><span class="quick-action-icon">New</span><span><strong>Report an issue</strong><small>${noCampus ? "Connect your campus before reporting" : "Tell the campus team what needs attention"}</small></span><b>&rarr;</b></a><a href="/pages/student/my-issues.html"><span class="quick-action-icon">Mine</span><span><strong>Track my reports</strong><small>See status changes and admin responses</small></span><b>&rarr;</b></a></section>`;
+  const campusSetup = noCampus ? `<section class="campus-setup-card"><div class="campus-setup-icon">!</div><div class="campus-setup-copy"><p class="eyebrow">CAMPUS REQUIRED</p><h2>Link your campus before reporting</h2><p>Reports are shared with the campus you attend. Connect to an active campus or request that an admin add yours.</p><a class="button button-dark" href="/pages/student/create-issue.html">Connect campus <span>&rarr;</span></a></div></section>` : "";
   const campusRequestPanel = noCampus ? `<section class="form-panel campus-request-panel"><div class="section-heading"><div><p class="eyebrow">CAMPUS SETUP</p><h2>Request your campus</h2></div></div><p class="page-description">Enter your name and campus. An admin will review your request and add the campus to the network.</p><form class="stack-form" data-form="campus-request"><label>Your name<input name="student_name" value="${escapeHtml(profile.name || "")}" minlength="2" maxlength="100" autocomplete="name" required></label><label>Campus name<input name="campus_name" minlength="2" maxlength="150" placeholder="e.g. Dantewada Campus" required></label><label>Organization<input name="organization" maxlength="150" placeholder="e.g. NavGurukul (optional)"></label><button class="button button-dark" type="submit">Send campus request</button></form></section>` : "";
   shell(profile, "/pages/student/dashboard.html",
-    `${pageHeading("STUDENT HOME", `Hi, ${escapeHtml(firstName)}.`, noCampus ? "Link your campus, send a report and follow it here." : "This is your space to report problems and follow the campus team’s response.", action)}
-    <section class="welcome-banner student-welcome"><div><p class="eyebrow">YOUR REPORTS</p><h2>${noCampus ? "Start with your campus." : "You report it. We’ll keep you updated."}</h2><p>${noCampus ? "You can save a report now. It will stay private until you connect it to your campus." : "Check your reports, see what’s being worked on and read replies from the campus team."}</p></div><div class="banner-mark">01</div></section>
+    `${pageHeading("STUDENT HOME", `Hi, ${escapeHtml(firstName)}.`, noCampus ? "Link your campus, send a report and follow it here." : "This is your space to report problems and follow the campus team's response.", action)}
+    <section class="welcome-banner student-welcome"><div><p class="eyebrow">YOUR REPORTS</p><h2>${noCampus ? "Start with your campus." : "You report it. We'll keep you updated."}</h2><p>${noCampus ? "Connect your campus before submitting an issue." : "Check your reports, see what's being worked on and read replies from the campus team."}</p></div><div class="banner-mark">01</div></section>
     ${campusRequestPanel}
     ${noCampus ? campusSetup : `<section class="stats-grid student-stats"><article class="stat-card"><span class="stat-label">My reports</span><strong>${ownItems.length}</strong><span class="stat-foot">Saved to your account</span></article><article class="stat-card"><span class="stat-label">Waiting for review</span><strong>${openCount}</strong><span class="stat-foot">Reported to the campus team</span></article><article class="stat-card"><span class="stat-label">Being worked on</span><strong>${workingCount}</strong><span class="stat-foot">Status set by an admin</span></article><article class="stat-card"><span class="stat-label">Resolved</span><strong>${resolvedCount}</strong><span class="stat-foot">Marked complete by an admin</span></article></section>`}
     ${reportInsights}
@@ -352,26 +350,27 @@ async function renderIssuesPage(profile, mine, isAdmin) {
     : mine ? "/pages/student/my-issues.html" : "/pages/student/all-issues.html";
   const title = mine ? "My reports" : isAdmin ? "Issue queue" : "Explore issues";
   shell(profile, active, `${pageHeading(mine ? "YOUR CONTRIBUTIONS" : isAdmin ? "CAMPUS WORKSPACE" : "THE COMMUNITY", title,
-    mine ? "Follow the reports you’ve shared and see what’s changed." : "Browse reports, find what matters, and help move things forward.",
+    mine ? "Follow the reports you've shared and see what's changed." : "Browse reports, find what matters, and help move things forward.",
     isAdmin ? "" : `<a class="button button-dark" href="/pages/student/create-issue.html">+ Report an issue</a>`)}
     <form class="filter-bar" data-form="filters"><label class="search-field"><span aria-hidden="true">&#8981;</span><input name="search" value="${escapeHtml(params.search)}" placeholder="Search reports" aria-label="Search reports"></label><select name="status" aria-label="Filter by status"><option value="">All statuses</option>${optionList(statuses, params.status)}</select><select name="category_id" aria-label="Filter by category"><option value="">All categories</option>${categories.map((category) => `<option value="${category.id}" ${String(category.id) === params.category_id ? "selected" : ""}>${escapeHtml(category.name)}</option>`).join("")}</select><select name="sort" aria-label="Sort reports">${optionList(["newest", "oldest", "priority"], params.sort)}</select><button class="button button-dark" type="submit">Apply</button>${location.search ? `<a class="button button-outline" href="${escapeHtml(location.pathname)}">Clear</a>` : ""}</form>
     ${result.truncated ? `<div class="notice notice-warning">Showing the latest 100 of your reports. Search and category filters apply to these results.</div>` : ""}
     <div class="results-line"><span><strong>${result.total}</strong> ${result.total === 1 ? "report" : "reports"}</span><span>Page ${result.page} of ${Math.max(result.total_pages, 1)}</span></div>
     ${issueGrid(result.items, isAdmin, !isAdmin && !mine)}
-    ${result.total_pages > 1 ? `<div class="pagination">${result.page > 1 ? `<a class="button button-outline" href="?${new URLSearchParams({ ...params, page: String(result.page - 1) })}">â† Previous</a>` : "<span></span>"}${result.page < result.total_pages ? `<a class="button button-outline" href="?${new URLSearchParams({ ...params, page: String(result.page + 1) })}">Next →</a>` : ""}</div>` : ""}`);
+    ${result.total_pages > 1 ? `<div class="pagination">${result.page > 1 ? `<a class="button button-outline" href="?${new URLSearchParams({ ...params, page: String(result.page - 1) })}">← Previous</a>` : "<span></span>"}${result.page < result.total_pages ? `<a class="button button-outline" href="?${new URLSearchParams({ ...params, page: String(result.page + 1) })}">Next →</a>` : ""}</div>` : ""}`);
 }
 
 async function renderCreateIssue(profile) {
   const categories = await listCategories();
   const campuses = profile.campus_id ? [] : await listCampuses(true);
   const campusSetup = profile.campus_id ? "" : campuses.length
-    ? `<section class="campus-setup-card"><div class="campus-setup-icon" aria-hidden="true">!</div><div class="campus-setup-copy"><p class="eyebrow">OPTIONAL ONE-TIME SETUP</p><h2>Choose a campus to share your report</h2><p>Reports you submit now stay private. Choosing the campus you attend publishes your private drafts to that campus.</p><form class="inline-update" data-form="assign-campus"><label class="sr-only" for="campus-link-select">Campus</label><select id="campus-link-select" name="campus_id" required><option value="">Choose your campus</option>${campuses.map((campus) => `<option value="${escapeHtml(campus.id)}">${escapeHtml(campus.name)}${campus.organization ? ` — ${escapeHtml(campus.organization)}` : ""}</option>`).join("")}</select><button class="button button-dark" type="submit">Connect campus</button></form></div></section>`
-    : `<section class="campus-setup-card"><div class="campus-setup-icon" aria-hidden="true">!</div><div class="campus-setup-copy"><p class="eyebrow">PRIVATE UNTIL CAMPUS SETUP</p><h2>No active campus is listed yet</h2><p>Your reports can still be saved privately. Enter your campus name and an admin can add it to the list.</p><form class="inline-update campus-request-form" data-form="campus-request"><input type="hidden" name="student_name" value="${escapeHtml(profile.name || "Student")}"><label class="sr-only" for="requested-campus-name">Your campus name</label><input id="requested-campus-name" name="campus_name" minlength="2" maxlength="150" placeholder="Type your campus name" required><button class="button button-dark" type="submit">Send campus request</button></form><small class="campus-request-note">An admin will review your request before students can select it.</small></div></section>`;
-  shell(profile, "/pages/student/create-issue.html", `${pageHeading("SHARE WHAT NEEDS ATTENTION", "Report an issue", "A clear report helps your campus team understand what?s going on.")}
+    ? `<section class="campus-setup-card"><div class="campus-setup-icon" aria-hidden="true">!</div><div class="campus-setup-copy"><p class="eyebrow">CAMPUS SETUP</p><h2>Choose your campus before reporting</h2><p>Reports are shared with the campus you attend. Connect your account to your own campus to submit an issue.</p><form class="inline-update" data-form="assign-campus"><label class="sr-only" for="campus-link-select">Campus</label><select id="campus-link-select" name="campus_id" required><option value="">Choose your campus</option>${campuses.map((campus) => `<option value="${escapeHtml(campus.id)}">${escapeHtml(campus.name)}${campus.organization ? ` — ${campus.organization}` : ""}</option>`).join("")}</select><button class="button button-dark" type="submit">Connect campus</button></form></div></section>`
+    : `<section class="campus-setup-card"><div class="campus-setup-icon" aria-hidden="true">!</div><div class="campus-setup-copy"><p class="eyebrow">CAMPUS REQUIRED</p><h2>No active campus is listed yet</h2><p>Request your campus below. You can submit an issue after an admin adds it and you connect your account.</p><form class="inline-update campus-request-form" data-form="campus-request"><input type="hidden" name="student_name" value="${escapeHtml(profile.name || "Student")}"><label class="sr-only" for="requested-campus-name">Your campus name</label><input id="requested-campus-name" name="campus_name" minlength="2" maxlength="150" placeholder="Type your campus name" required><button class="button button-dark" type="submit">Send campus request</button></form><small class="campus-request-note">An admin will review your request before students can select it.</small></div></section>`;
+  shell(profile, "/pages/student/create-issue.html", `${pageHeading("SHARE WHAT NEEDS ATTENTION", "Report an issue", "A clear report helps your campus team understand what is going on.")}
     ${campusSetup}
     ${!profile.campus_id && campuses.length ? `<section class="campus-setup-card campus-request-card"><div class="campus-setup-copy"><p class="eyebrow">CAMPUS NOT LISTED?</p><h2>Request your campus</h2><p>Type the name your campus uses. An admin will review it before adding it to the list.</p><form class="inline-update campus-request-form" data-form="campus-request"><input type="hidden" name="student_name" value="${escapeHtml(profile.name || "Student")}"><label class="sr-only" for="requested-campus-name-extra">Your campus name</label><input id="requested-campus-name-extra" name="campus_name" minlength="2" maxlength="150" placeholder="Type your campus name" required><button class="button button-dark" type="submit">Send campus request</button></form></div></section>` : ""}
     ${profile.campus_id ? `<div class="notice notice-info duplicate-help">Already see this problem? <a href="/pages/student/all-issues.html">Browse campus reports and support the existing report</a> so your campus team can focus on one shared issue.</div>` : ""}
-    ${!categories.length ? `<div class="notice notice-warning">Report categories are not configured yet. Refresh this page after the backend migration completes.</div>` : `<section class="form-panel"><div class="section-heading"><div><p class="eyebrow">NEW REPORT</p><h2>Tell us what needs attention</h2></div></div>${!profile.campus_id ? `<div class="notice notice-warning">This report will be saved privately until your account is connected to a campus.</div>` : ""}<form class="stack-form" data-form="create-issue"><label>Issue title<input name="title" minlength="5" maxlength="150" placeholder="A short, clear summary" required><small>5–150 characters</small></label><label>Category<select name="category_id" required><option value="">Choose a category</option>${categories.map((category) => `<option value="${escapeHtml(category.id)}">${escapeHtml(category.name)}</option>`).join("")}</select></label><label>What’s happening?<textarea name="description" rows="7" minlength="10" maxlength="5000" placeholder="Share details that can help your campus team address this." required></textarea><small>10–5,000 characters</small></label><label class="check-row"><input type="checkbox" name="is_anonymous"><span><strong>Submit anonymously</strong><small>Your name won’t be shown on this report.</small></span></label><div class="form-actions"><a class="button button-outline" href="/pages/student/dashboard.html">Cancel</a><button class="button button-dark" type="submit">${profile.campus_id ? "Submit report" : "Save private report"} <span>↗</span></button></div></form></section>`}`);
+    ${!categories.length ? `<div class="notice notice-warning">Report categories are not configured yet. Refresh this page after the backend migration completes.</div>` : profile.campus_id ? `<section class="form-panel"><div class="section-heading"><div><p class="eyebrow">NEW REPORT</p><h2>Tell us what needs attention</h2></div></div><form class="stack-form" data-form="create-issue"><label>Issue title<input name="title" minlength="5" maxlength="120" placeholder="A short, clear summary" required><small>5 to 120 characters</small></label><label>Category<select name="category_id" required><option value="">Choose a category</option>${categories.map((category) => `<option value="${escapeHtml(category.id)}">${escapeHtml(category.name)}</option>`).join("")}</select></label><label>What is happening?<textarea name="description" rows="7" minlength="10" maxlength="2000" placeholder="Share details that can help your campus team address this." required></textarea><small>10 to 2,000 characters</small></label><label class="check-row"><input type="checkbox" name="is_anonymous"><span><strong>Submit anonymously</strong><small>Your name will not be shown on this report.</small></span></label><div class="form-actions"><a class="button button-outline" href="/pages/student/dashboard.html">Cancel</a><button class="button button-dark" type="submit">Submit report <span>&gt;</span></button></div></form></section>` : `<section class="form-panel"><div class="section-heading"><div><p class="eyebrow">CAMPUS REQUIRED</p><h2>Connect your campus first</h2></div></div><p class="page-description">You can report an issue after your account is linked to your own campus. Choose a campus above or request that an admin add it.</p></section>`}`);
+
 }
 
 async function renderIssueDetail(profile) {
@@ -384,13 +383,16 @@ async function renderIssueDetail(profile) {
     getVoteStatus(id).catch(() => null),
   ]);
   const admin = profile.role !== "student";
-  const canEdit = issue.creator_id === profile.id && issue.status === "open";
-  shell(profile, admin ? "/pages/campus-admin/issue-queue.html" : "/pages/student/all-issues.html", `<a class="back-link" href="${admin ? "/pages/campus-admin/issue-queue.html" : "/pages/student/all-issues.html"}">â† Back to reports</a>
-    ${issue.campus_id == null ? `<div class="notice notice-warning">Private draft: only you can see this report. Connect your account to a campus to share it with that campus.</div>` : ""}
-    <article class="detail-card"><div class="detail-top">${statusPill(issue.status)}${priorityPill(issue.priority)}<span class="detail-date">Reported ${date(issue.created_at)}</span></div><p class="eyebrow">${escapeHtml(issue.category_name || "CAMPUS REPORT")}</p><h1>${escapeHtml(issue.title)}</h1><p class="detail-description">${escapeHtml(issue.description)}</p><div class="detail-footer"><span>${issue.campus_id == null ? "Private to your account" : issue.is_anonymous ? "Submitted anonymously" : "Community report"}</span><div class="detail-actions">${issue.campus_id != null ? `<button class="button button-outline" type="button" data-action="share-issue" data-share-title="${escapeHtml(issue.title)}">Share</button>` : ""}${canEdit ? `<button class="button button-outline" type="button" data-action="toggle-edit">Edit report</button>` : ""}${issue.campus_id != null ? `<button class="button ${vote?.has_upvoted ? "button-voted" : "button-outline"}" data-action="vote" data-issue-id="${escapeHtml(issue.id)}">${vote?.has_upvoted ? "&#9829; Supported" : "&#9825; Support this"} <span data-vote-count>${vote?.total_upvotes ?? "&#8212;"}</span></button>` : ""}</div></div></article>
-    ${canEdit ? `<section class="form-panel edit-issue-panel" data-edit-panel hidden><div class="section-heading"><div><p class="eyebrow">YOUR REPORT</p><h2>Edit report</h2></div></div><form class="stack-form" data-form="edit-issue" data-issue-id="${escapeHtml(issue.id)}"><label>Title<input name="title" value="${escapeHtml(issue.title)}" minlength="5" maxlength="150" required></label><label>Description<textarea name="description" rows="6" minlength="10" maxlength="5000" required>${escapeHtml(issue.description)}</textarea></label><div class="form-actions"><button class="button button-outline" type="button" data-action="toggle-edit">Cancel</button><button class="button button-dark" type="submit">Save changes</button></div></form></section>` : ""}
-    ${admin ? `<section class="form-panel admin-controls"><div class="section-heading"><div><p class="eyebrow">CAMPUS TEAM</p><h2>Update this report</h2></div></div><form class="inline-update" data-form="issue-status" data-issue-id="${escapeHtml(issue.id)}" data-current-status="${escapeHtml(issue.status)}"><select name="new_status" aria-label="New status" ${allowedStatusOptions(issue.status).length > 1 ? "" : "disabled"}>${optionList(allowedStatusOptions(issue.status), issue.status)}</select><input name="note" aria-label="Update note" placeholder="Note (required to close an open issue)" ${allowedStatusOptions(issue.status).length > 1 ? "" : "disabled"}><button class="button button-dark" type="submit" ${allowedStatusOptions(issue.status).length > 1 ? "" : "disabled"}>${allowedStatusOptions(issue.status).length > 1 ? "Save status" : "No further changes"}</button></form><form class="inline-update" data-form="issue-priority" data-issue-id="${escapeHtml(issue.id)}"><select name="priority" aria-label="Priority">${optionList(priorities, issue.priority)}</select><button class="button button-outline" type="submit">Update priority</button></form></section>` : ""}
-    <div class="detail-columns"><section class="form-panel"><div class="section-heading"><div><p class="eyebrow">${admin ? "CAMPUS TEAM" : "KEEP IT CONSTRUCTIVE"}</p><h2>${admin ? "Updates for the reporter" : "Conversation"} <span class="count-badge">${comments.length}</span></h2></div></div><form class="comment-form" data-form="comment" data-issue-id="${escapeHtml(issue.id)}"><label class="sr-only" for="comment-body">Write an update</label><textarea id="comment-body" name="body" maxlength="2000" rows="3" placeholder="${admin ? "Tell the student what is happening with this report…" : "Add a helpful thought or update…"}" required></textarea><button class="button button-dark" type="submit">${admin ? "Post update" : "Post comment"}</button></form><div class="comment-list">${comments.length ? comments.map((comment) => `<article class="comment-item"><div class="comment-avatar">✳</div><div>${["org_admin", "campus_admin"].includes(comment.author_role) ? `<strong class="comment-label">Admin update</strong>` : ""}<p>${escapeHtml(comment.body)}</p><small>${date(comment.created_at)}</small></div></article>`).join("") : `<p class="muted-copy">No updates yet. Admin notes will appear here for the reporter.</p>`}</div></section>
+  const canEdit = issue.is_reporter && issue.status === "open";
+  const canReopen = issue.can_reopen;
+  const issueStatusOptions = allowedStatusOptions(issue.status).filter((value) => !(admin && issue.status === "resolved" && value === "open"));
+  shell(profile, admin ? "/pages/campus-admin/issue-queue.html" : "/pages/student/all-issues.html", `<a class="back-link" href="${admin ? "/pages/campus-admin/issue-queue.html" : "/pages/student/all-issues.html"}">← Back to reports</a>
+    ${issue.first_response_overdue ? `<div class="notice notice-warning">No staff first response within the 24-hour target.</div>` : issue.resolve_overdue ? `<div class="notice notice-warning">This issue is past its resolution target.</div>` : ""}
+    <article class="detail-card"><div class="detail-top">${statusPill(issue.status)}${priorityPill(issue.priority)}${issue.is_overdue ? `<span class="pill status-closed">Overdue</span>` : ""}${issue.is_escalated ? `<span class="pill status-closed" title="${escapeHtml(issue.escalation_reason || "Escalated")}">Escalated</span>` : ""}${issue.priority_score ? `<span class="pill">Priority score ${Number(issue.priority_score).toFixed(1)}</span>` : ""}<span class="detail-date">Reported ${date(issue.created_at)}</span></div><p class="eyebrow">${escapeHtml(issue.category_name || "CAMPUS REPORT")}</p><h1>${escapeHtml(issue.title)}</h1><p class="detail-description">${escapeHtml(issue.description)}</p><div class="detail-footer"><span>${issue.campus_id == null ? "Organization-wide report" : issue.is_anonymous ? "Submitted anonymously" : "Community report"}</span><div class="detail-actions">${issue.campus_id != null ? `<button class="button button-outline" type="button" data-action="share-issue" data-share-title="${escapeHtml(issue.title)}">Share</button>` : ""}${canEdit ? `<button class="button button-outline" type="button" data-action="toggle-edit">Edit report</button>` : ""}<button class="button ${vote?.has_upvoted ? "button-voted" : "button-outline"}" data-action="vote" data-issue-id="${escapeHtml(issue.id)}">${vote?.has_upvoted ? "&#9829; Supported" : "&#9825; Support this"} <span data-vote-count>${vote?.total_upvotes ?? "&#8212;"}</span></button></div></div></article>
+    ${canEdit ? `<section class="form-panel edit-issue-panel" data-edit-panel hidden><div class="section-heading"><div><p class="eyebrow">YOUR REPORT</p><h2>Edit report</h2></div></div><form class="stack-form" data-form="edit-issue" data-issue-id="${escapeHtml(issue.id)}"><label>Title<input name="title" value="${escapeHtml(issue.title)}" minlength="5" maxlength="120" required></label><label>Description<textarea name="description" rows="6" minlength="10" maxlength="2000" required>${escapeHtml(issue.description)}</textarea></label><div class="form-actions"><button class="button button-outline" type="button" data-action="toggle-edit">Cancel</button><button class="button button-dark" type="submit">Save changes</button></div></form></section>` : ""}
+    ${admin ? `<section class="form-panel admin-controls"><div class="section-heading"><div><p class="eyebrow">CAMPUS TEAM</p><h2>Update this report</h2></div></div><form class="inline-update" data-form="issue-status" data-issue-id="${escapeHtml(issue.id)}" data-current-status="${escapeHtml(issue.status)}"><select name="new_status" aria-label="New status" ${issueStatusOptions.length > 1 ? "" : "disabled"}>${optionList(issueStatusOptions, issue.status)}</select><input name="note" aria-label="Update note" placeholder="Optional update note" ${issueStatusOptions.length > 1 ? "" : "disabled"}><button class="button button-dark" type="submit" ${issueStatusOptions.length > 1 ? "" : "disabled"}>${issueStatusOptions.length > 1 ? "Save status" : "No further changes"}</button></form><form class="inline-update" data-form="issue-priority" data-issue-id="${escapeHtml(issue.id)}"><select name="priority" aria-label="Priority">${optionList(priorities, issue.priority)}</select><button class="button button-outline" type="submit">Update priority</button></form><form class="inline-update" data-form="merge-issue" data-issue-id="${escapeHtml(issue.id)}"><label>Duplicate target issue ID<input name="target_id" type="number" min="1" required></label><button class="button button-outline" type="submit">Merge duplicate</button></form>${profile.role === "org_admin" && issue.is_anonymous ? `<form class="inline-update" data-form="reveal-reporter" data-issue-id="${escapeHtml(issue.id)}"><input name="reason" minlength="10" placeholder="Reason to reveal reporter (10+ characters)" required><button class="button button-outline" type="submit">Reveal reporter</button></form>` : ""}</section>` : ""}
+    ${canReopen ? `<section class="form-panel"><p class="page-description">If the issue was not fully resolved, you can reopen it within 7 days of the resolution.</p><form class="inline-update" data-form="issue-status" data-issue-id="${escapeHtml(issue.id)}"><input type="hidden" name="new_status" value="open"><button class="button button-outline" type="submit">Reopen this issue</button></form></section>` : ""}
+    <div class="detail-columns"><section class="form-panel"><div class="section-heading"><div><p class="eyebrow">${admin ? "CAMPUS TEAM" : "KEEP IT CONSTRUCTIVE"}</p><h2>${admin ? "Updates for the reporter" : "Conversation"} <span class="count-badge">${comments.length}</span></h2></div></div>${issue.status !== "closed" ? `<form class="comment-form" data-form="comment" data-issue-id="${escapeHtml(issue.id)}"><label class="sr-only" for="comment-body">Write an update</label><textarea id="comment-body" name="body" maxlength="1000" rows="3" placeholder="${admin ? "Tell the student what is happening with this report…" : "Add a helpful thought or update…"}" required></textarea>${admin ? `<label class="check-row"><input type="checkbox" name="is_internal"><span><strong>Internal staff note</strong><small>Only staff in scope can see this note.</small></span></label>` : ""}<button class="button button-dark" type="submit">${admin ? "Post update" : "Post comment"}</button></form>` : `<p class="muted-copy">This issue is closed. Comments are disabled.</p>`}<div class="comment-list">${comments.length ? comments.map((comment) => `<article class="comment-item"><div class="comment-avatar">✳</div><div>${["org_admin", "campus_admin"].includes(comment.author_role) ? `<strong class="comment-label">Admin update</strong>` : ""}${comment.is_internal ? `<strong class="comment-label">Internal staff note</strong>` : ""}<p>${escapeHtml(comment.body)}</p><small>${date(comment.created_at)}</small>${!admin && !comment.is_internal ? `<details class="report-panel"><summary>Report comment</summary><form class="stack-form" data-form="report-comment" data-comment-id="${escapeHtml(comment.id)}"><label>Reason<select name="reason" required><option value="">Choose a reason</option><option>Spam</option><option>Harassment</option><option>Inappropriate content</option><option>Other</option></select></label><label>Details<textarea name="description" maxlength="1000" rows="2" placeholder="Optional context"></textarea></label><button class="button button-outline" type="submit">Send report</button></form></details>` : ""}</div></article>`).join("") : `<p class="muted-copy">No updates yet. Admin notes will appear here for the reporter.</p>`}</div></section>
     <aside class="detail-aside"><section class="form-panel"><p class="eyebrow">STATUS HISTORY</p><div class="timeline">${history.length ? history.map((entry) => `<div class="timeline-item"><span class="timeline-dot"></span><div><strong>${escapeHtml(nice(entry.new_status))}</strong><small>${date(entry.created_at)}</small>${entry.note ? `<p>${escapeHtml(entry.note)}</p>` : ""}</div></div>`).join("") : `<p class="muted-copy">No status updates yet.</p>`}</div></section><details class="report-panel"><summary>Report inappropriate content</summary><form class="stack-form" data-form="report-issue" data-issue-id="${escapeHtml(issue.id)}"><label>Reason<select name="reason" required><option value="">Choose a reason</option><option>Spam</option><option>Harassment</option><option>Inappropriate content</option><option>Other</option></select></label><label>Details<textarea name="description" maxlength="1000" rows="3" placeholder="Optional context"></textarea></label><button class="button button-outline" type="submit">Send report</button></form></details></aside></div>`);
 }
 
@@ -404,8 +406,8 @@ async function renderProfile(profile) {
   }
   const campusSetup = !profile.campus_id
     ? `<section class="campus-setup-card"><div class="campus-setup-icon" aria-hidden="true">!</div><div class="campus-setup-copy"><p class="eyebrow">CAMPUS CONNECTION</p><h2>${campuses.length ? "Connect your campus" : "No campus is available yet"}</h2>${campuses.length
-      ? `<p>Select the campus you attend. Your saved private reports will be shared with that campus.</p><form class="inline-update" data-form="assign-campus"><label class="sr-only" for="profile-campus-select">Choose your campus</label><select id="profile-campus-select" name="campus_id" required><option value="">Choose your campus</option>${campuses.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}${item.organization ? ` — ${escapeHtml(item.organization)}` : ""}</option>`).join("")}</select><button class="button button-dark" type="submit">Connect campus</button></form>`
-      : `<p>Your reports are saved privately. An organization administrator needs to add your campus first. Refresh this page after it is added.</p><button class="button button-outline" type="button" data-action="retry">Refresh campus list</button>`}</div></section>`
+      ? `<p>Select the campus you attend. New reports will be shared with that campus.</p><form class="inline-update" data-form="assign-campus"><label class="sr-only" for="profile-campus-select">Choose your campus</label><select id="profile-campus-select" name="campus_id" required><option value="">Choose your campus</option>${campuses.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}${item.organization ? ` — ${escapeHtml(item.organization)}` : ""}</option>`).join("")}</select><button class="button button-dark" type="submit">Connect campus</button></form>`
+      : `<p>You can submit reports after an organization administrator adds your campus and you connect your account.</p><button class="button button-outline" type="button" data-action="retry">Refresh campus list</button>`}</div></section>`
     : `<div class="notice notice-success">Your account is linked to ${escapeHtml(campus?.name || `campus #${profile.campus_id}`)}. You can submit and share campus reports.</div>`;
   shell(profile, "/pages/student/profile.html", `${pageHeading("ACCOUNT", "My profile", "Your Campus Pulse account details.")}
     <section class="profile-card"><div class="profile-avatar">${escapeHtml((profile.name || "U").slice(0, 1).toUpperCase())}</div><div><p class="eyebrow">PROFILE DETAILS</p><h2>${escapeHtml(profile.name)}</h2><span class="pill">${escapeHtml(roleNames[profile.role] || nice(profile.role))}</span></div><dl class="profile-details"><div><dt>Email</dt><dd>${escapeHtml(profile.email)}</dd></div><div><dt>Campus</dt><dd>${escapeHtml(campus?.name || (profile.campus_id ? `Campus #${profile.campus_id}` : "Not linked"))}</dd></div><div><dt>Account status</dt><dd>${profile.is_active ? "Active" : "Inactive"}</dd></div></dl></section>
@@ -436,7 +438,7 @@ async function renderAdminDashboard(profile) {
     const totalSignIns = users.reduce((total, user) => total + (user.login_count || 0), 0);
     const recentSignIns = users.filter((user) => user.last_login_at && Date.now() - new Date(user.last_login_at).getTime() <= 7 * 24 * 60 * 60 * 1000).length;
     const issueCards = latestIssues.map((issue) => `<article class="issue-card"><div class="issue-card-top">${statusPill(issue.status)}${priorityPill(issue.priority)}</div><a class="issue-title" href="/pages/student/issue-details.html?id=${encodeURIComponent(issue.id)}">${escapeHtml(issue.title)}</a><p class="issue-excerpt">${escapeHtml(campusById.get(issue.campus_id)?.name || `Campus ${issue.campus_id}`)} ? ${escapeHtml(issue.category_name || `Category ${issue.category_id}`)}</p><div class="issue-meta"><span>${date(issue.created_at)}</span><a class="text-link" href="/pages/student/issue-details.html?id=${encodeURIComponent(issue.id)}">Open report ?</a></div></article>`).join("");
-    const reportCards = pendingReports.slice(0, 3).map((report) => `<article class="issue-card"><div class="issue-card-top"><span class="pill">Report #${report.id}</span><span class="pill status-open">Pending</span></div><h3>${report.issue_id ? `Issue #${report.issue_id}` : `Comment #${report.comment_id}`}</h3><p class="issue-excerpt"><strong>${escapeHtml(report.reason)}</strong>${report.description ? ` ? ${escapeHtml(report.description)}` : ""}</p><div class="issue-meta"><span>${date(report.created_at)}</span><a class="text-link" href="/pages/org-admin/moderation.html">Review ?</a></div></article>`).join("");
+    const reportCards = pendingReports.slice(0, 3).map((report) => `<article class="issue-card"><div class="issue-card-top"><span class="pill">Report #${report.id}</span><span class="pill status-open">Pending</span></div><h3>${report.issue_id ? `Issue #${report.issue_id}` : `Comment #${report.comment_id}`}</h3><p class="issue-excerpt"><strong>${escapeHtml(report.reason)}</strong>${report.description ? ` &middot; ${escapeHtml(report.description)}` : ""}</p><div class="issue-meta"><span>${date(report.created_at)}</span><a class="text-link" href="/pages/org-admin/moderation.html">Review &rarr;</a></div></article>`).join("");
     shell(profile, "/pages/org-admin/dashboard.html", `${pageHeading("ORGANIZATION", "Organization overview", "A live view of reports and activity across your campus network.", action)}
       <section class="welcome-banner"><div><p class="eyebrow">CAMPUS PULSE CONTROL ROOM</p><h2>Your campus network, at a glance.</h2><p>Review live activity, support campus teams and handle community reports.</p></div><div class="banner-mark">?</div></section>
       <section class="stats-grid admin-overview-grid"><article class="stat-card"><span class="stat-label">Registered accounts</span><strong>${users.length}</strong><span class="stat-foot">${users.filter((user) => user.is_active).length} active accounts</span></article><article class="stat-card"><span class="stat-label">Sign-ins recorded</span><strong>${totalSignIns}</strong><span class="stat-foot">${recentSignIns} accounts signed in this week</span></article><article class="stat-card"><span class="stat-label">Campuses</span><strong>${campuses.length}</strong><span class="stat-foot">${users.filter((user) => user.campus_id == null).length} accounts not linked to a campus</span></article><article class="stat-card"><span class="stat-label">All campus reports</span><strong>${summary.total_issues}</strong><span class="stat-foot">${summary.pending_reports} items awaiting review</span></article></section>
@@ -533,12 +535,17 @@ async function renderAnalyticsPage(profile, isOrganization = false) {
     ? rows.map(([label, count]) => `<div class="analytics-row"><div class="analytics-row-label"><span>${escapeHtml(label)}</span><strong>${count}</strong></div><div class="analytics-track"><span style="--bar-width:${Math.max(4, Math.round(count / max * 100))}%"></span></div></div>`).join("")
     : `<p class="muted-copy">No issue data to chart yet.</p>`;
   const trend = week.map((day) => `<div class="trend-day"><strong>${day.value}</strong><span class="trend-track"><i style="--bar-height:${Math.max(5, Math.round(day.value / maxWeek * 100))}%"></i></span><small>${escapeHtml(day.label)}</small></div>`).join("");
+  const monday = new Date();
+  monday.setHours(0, 0, 0, 0);
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  const weekStart = `${monday.getFullYear()}-${String(monday.getMonth() + 1).padStart(2, "0")}-${String(monday.getDate()).padStart(2, "0")}`;
+  const weeklyControls = `<section class="form-panel"><div class="section-heading"><div><p class="eyebrow">WEEKLY SERVICE REPORT</p><h2>Campus response performance</h2></div></div><form class="inline-update" data-form="weekly-report">${isOrganization ? `<label>Campus<select name="campus_id" required><option value="">Choose a campus</option>${campuses.filter((campus) => campus.is_active).map((campus) => `<option value="${campus.id}">${escapeHtml(campus.name)}</option>`).join("")}</select></label>` : `<input type="hidden" name="campus_id" value="${profile.campus_id}">`}<label>Week starting Monday<input name="week_start" type="date" value="${weekStart}" required></label><button class="button button-dark" type="submit">Load report</button></form><div data-weekly-output aria-live="polite"></div></section>`;
   shell(profile, active, `${pageHeading(eyebrow, title,
     isOrganization ? "A live snapshot of reports across your campus network." : "A live snapshot of reports for your campus.",
     `<a class="button button-dark" href="${isOrganization ? "/pages/campus-admin/manage-issues.html" : "/pages/campus-admin/issue-queue.html"}">Open issue queue <span aria-hidden="true">&#8599;</span></a>`)}
     ${issueResult.total > issues.length ? `<div class="notice notice-warning">Charts use the latest ${issues.length} issues. The total issue count includes all reports.</div>` : ""}
     <section class="stats-grid analytics-stats"><article class="stat-card"><span class="stat-label">Total reports</span><strong>${issueResult.total}</strong><span class="stat-foot">Across ${isOrganization ? `${campuses.length} campuses` : "your campus"}</span></article><article class="stat-card"><span class="stat-label">Open or in progress</span><strong>${openCount}</strong><span class="stat-foot">In the latest ${issues.length} reports</span></article><article class="stat-card"><span class="stat-label">Resolved or closed</span><strong>${resolvedCount}</strong><span class="stat-foot">${criticalCount} critical priority</span></article></section>
-    <section class="analytics-grid"><article class="form-panel analytics-panel"><div class="section-heading"><div><p class="eyebrow">LAST 7 DAYS</p><h2>New reports</h2></div></div><div class="trend-chart" role="img" aria-label="New reports by day for the last seven days">${trend}</div></article><article class="form-panel analytics-panel"><div class="section-heading"><div><p class="eyebrow">ISSUE STATUS</p><h2>Work in progress</h2></div></div><div class="status-breakdown">${statusCounts.map((row) => `<div><span class="pill status-${escapeHtml(row.className)}">${escapeHtml(row.label)}</span><strong>${row.value}</strong></div>`).join("")}</div></article><article class="form-panel analytics-panel"><div class="section-heading"><div><p class="eyebrow">TOP CATEGORIES</p><h2>What needs attention</h2></div></div>${barList(categories, maxCategory)}</article>${isOrganization ? `<article class="form-panel analytics-panel"><div class="section-heading"><div><p class="eyebrow">CAMPUS NETWORK</p><h2>Reports by campus</h2></div></div>${barList(campusCounts, maxCampus)}</article>` : ""}</section>`);
+    <section class="analytics-grid"><article class="form-panel analytics-panel"><div class="section-heading"><div><p class="eyebrow">LAST 7 DAYS</p><h2>New reports</h2></div></div><div class="trend-chart" role="img" aria-label="New reports by day for the last seven days">${trend}</div></article><article class="form-panel analytics-panel"><div class="section-heading"><div><p class="eyebrow">ISSUE STATUS</p><h2>Work in progress</h2></div></div><div class="status-breakdown">${statusCounts.map((row) => `<div><span class="pill status-${escapeHtml(row.className)}">${escapeHtml(row.label)}</span><strong>${row.value}</strong></div>`).join("")}</div></article><article class="form-panel analytics-panel"><div class="section-heading"><div><p class="eyebrow">TOP CATEGORIES</p><h2>What needs attention</h2></div></div>${barList(categories, maxCategory)}</article>${isOrganization ? `<article class="form-panel analytics-panel"><div class="section-heading"><div><p class="eyebrow">CAMPUS NETWORK</p><h2>Reports by campus</h2></div></div>${barList(campusCounts, maxCampus)}</article>` : ""}</section>${weeklyControls}`);
 }
 
 async function renderCampusManagement(profile) {
@@ -575,18 +582,19 @@ async function renderUserManagement(profile) {
 }
 
 async function renderReportsPage(profile, isEscalation = false) {
-  const reports = await listReports();
   const title = isEscalation ? "Escalations" : "Moderation";
   const description = isEscalation
-    ? "Raise the priority of a report that needs quick attention."
+    ? "Automatically escalated issues stay here until they are resolved."
     : "Review community reports and record your decision.";
-  const cards = reports.length ? reports.map((report) => `<article class="issue-card"><div class="issue-card-top"><span class="pill">Report #${report.id}</span><span class="pill status-open">Pending</span></div><h2 class="issue-title">${report.issue_id ? `Issue #${report.issue_id}` : `Comment #${report.comment_id}`}</h2><p class="issue-excerpt"><strong>${escapeHtml(report.reason)}</strong>${report.description ? ` · ${escapeHtml(report.description)}` : ""}</p><div class="issue-meta"><span>Submitted ${date(report.created_at)}</span></div>${isEscalation ? `<form class="inline-update" data-form="escalate-report"><input type="hidden" name="report_id" value="${report.id}"><input name="reason" minlength="3" maxlength="1000" placeholder="Why does this need priority?" required><button class="button button-small" type="submit">Escalate</button></form>` : `<form class="inline-update" data-form="review-report"><input type="hidden" name="report_id" value="${report.id}"><input name="reason" maxlength="1000" placeholder="Review note (optional)"><button class="button button-small" name="action" value="approve" type="submit">Approve</button><button class="button button-outline button-small" name="action" value="reject" type="submit">Dismiss</button></form>`}</article>`).join("") : `<div class="empty-state"><span class="empty-icon">✓</span><h3>All caught up</h3><p>There are no pending reports to review right now.</p></div>`;
-  shell(profile, `/pages/org-admin/${isEscalation ? "escalations" : "moderation"}.html`, `${pageHeading("ORGANIZATION", title, description)}<section class="issue-grid">${cards}</section>`);
-}
-
-function renderUnavailableAdmin(profile, title, eyebrow, description, capability) {
-  shell(profile, location.pathname, `${pageHeading(eyebrow, title, description)}
-    <section class="unavailable-card"><span class="unavailable-icon">✳</span><p class="eyebrow">BACKEND API NOT AVAILABLE</p><h2>This workspace is ready for its API.</h2><p>${escapeHtml(capability)} isn’t exposed by the current backend yet, so this page won’t show sample or misleading data.</p><div class="unavailable-next"><strong>Available today</strong><span>Issue queues, status updates, priority updates, and campus records can be managed through their live API screens.</span></div></section>`);
+  if (isEscalation) {
+    const issues = await listEscalations();
+    const cards = issues.length ? issues.map((issue) => `<article class="issue-card"><div class="issue-card-top"><span class="pill status-closed">Escalated &middot; ${escapeHtml(nice(issue.status))}</span><span>${date(issue.created_at)}</span></div><h2 class="issue-title">${escapeHtml(issue.title)}</h2><p class="issue-excerpt">${escapeHtml(issue.reason)}</p><div class="admin-queue-footer"><span>Issue #${escapeHtml(issue.issue_id)} &middot; Campus #${escapeHtml(issue.campus_id ?? "Organization-wide")}</span><a class="button button-small" href="/pages/student/issue-details.html?id=${encodeURIComponent(issue.issue_id)}">Review issue</a></div></article>`).join("") : `<div class="empty-state"><span class="empty-icon">OK</span><h3>No active escalations</h3><p>Issues will appear here when they pass the response or resolution escalation threshold.</p></div>`;
+    shell(profile, "/pages/org-admin/escalations.html", `${pageHeading("ORGANIZATION", title, description)}<section class="issue-grid">${cards}</section>`);
+    return;
+  }
+  const reports = await listReports();
+  const cards = reports.length ? reports.map((report) => `<article class="issue-card"><div class="issue-card-top"><span class="pill">Report #${report.id}</span><span class="pill status-open">Pending</span></div><h2 class="issue-title">${report.issue_id ? `Issue #${report.issue_id}` : `Comment #${report.comment_id}`}</h2><p class="issue-excerpt"><strong>${escapeHtml(report.reason)}</strong>${report.description ? ` &middot; ${escapeHtml(report.description)}` : ""}</p><div class="issue-meta"><span>Submitted ${date(report.created_at)}</span></div><form class="inline-update" data-form="review-report"><input type="hidden" name="report_id" value="${report.id}"><input name="reason" maxlength="1000" placeholder="Review note (optional)"><button class="button button-small" name="action" value="approve" type="submit">Keep visible</button><button class="button button-outline button-small" name="action" value="reject" type="submit">Remove item</button></form></article>`).join("") : `<div class="empty-state"><span class="empty-icon">OK</span><h3>All caught up</h3><p>There are no pending reports to review right now.</p></div>`;
+  shell(profile, "/pages/org-admin/moderation.html", `${pageHeading("ORGANIZATION", title, description)}<section class="issue-grid">${cards}</section>`);
 }
 
 async function onSubmit(event) {
@@ -622,7 +630,7 @@ async function onSubmit(event) {
       case "register":
         await register(data.name.trim(), data.email.trim(), data.password);
         renderAuth("login");
-        showMessage("Account created. Log in to write reports. They stay private until you connect your campus.", "success");
+        showMessage("Account created. Log in, connect your campus, then submit reports to your campus team.", "success");
         break;
       case "global-search": {
         const query = new URLSearchParams();
@@ -687,14 +695,33 @@ async function onSubmit(event) {
         await reviewReport(Number(data.report_id), event.submitter?.value, data.reason.trim() || null);
         window.location.reload();
         break;
+      case "weekly-report": {
+        const report = await getWeeklyReport(Number(data.campus_id), data.week_start);
+        const output = form.parentElement.querySelector("[data-weekly-output]");
+        const metric = (label, value) => `<article class="stat-card"><span class="stat-label">${label}</span><strong>${value}</strong></article>`;
+        const median = (value) => value == null ? "—" : `${Number(value).toFixed(1)} h`;
+        const categories = report.top_categories?.length ? report.top_categories.map((row) => `<span class="pill">${escapeHtml(row.category)} · ${row.issues_raised}</span>`).join(" ") : "No issues raised";
+        output.innerHTML = `<p class="eyebrow">WEEK OF ${escapeHtml(report.week_start)}</p><section class="stats-grid analytics-stats">${metric("Issues raised", report.issues_raised)}${metric("Issues resolved", report.issues_resolved)}${metric("Median first response", median(report.median_hours_to_first_response))}${metric("Median time to resolve", median(report.median_hours_to_resolve))}${metric("Overdue now", report.overdue_now)}${metric("Escalated now", report.escalated_now)}</section><p class="page-description"><strong>Top categories:</strong> ${categories}</p>`;
+        break;
+      }
       case "escalate-report":
         await escalateReport(Number(data.report_id), data.reason.trim());
         window.location.reload();
         break;
       case "comment":
-        await addComment(form.dataset.issueId, data.body.trim());
+        await addComment(form.dataset.issueId, data.body.trim(), form.elements.is_internal?.checked || false);
         window.location.reload();
         break;
+      case "merge-issue":
+        await mergeIssue(form.dataset.issueId, Number(data.target_id));
+        window.location.reload();
+        break;
+      case "reveal-reporter": {
+        const result = await revealReporter(form.dataset.issueId, data.reason.trim());
+        showMessage(`Reporter: ${result.reporter_name || `account #${result.reporter_id}`}`, "success");
+        form.remove();
+        break;
+      }
       case "report-issue":
         await reportIssue({
           issue_id: Number(form.dataset.issueId),
@@ -704,8 +731,17 @@ async function onSubmit(event) {
         showMessage("Thanks. Your report has been submitted for review.", "success");
         form.reset();
         break;
+      case "report-comment":
+        await reportIssue({
+          comment_id: Number(form.dataset.commentId),
+          reason: data.reason,
+          description: data.description.trim() || null,
+        });
+        showMessage("Thanks. Your report has been submitted for review.", "success");
+        form.reset();
+        break;
       case "issue-status":
-        await updateIssueStatus(form.dataset.issueId, data.new_status, data.note.trim());
+        await updateIssueStatus(form.dataset.issueId, data.new_status, (data.note || "").trim());
         window.location.reload();
         break;
       case "issue-priority":
@@ -813,7 +849,7 @@ async function onClick(event) {
       const state = await getVoteStatus(button.dataset.issueId);
       button.classList.toggle("button-voted", state.has_upvoted);
       button.classList.toggle("button-outline", !state.has_upvoted);
-      button.innerHTML = `${state.has_upvoted ? "♥ Supported" : "♡ Support this"} <span data-vote-count>${state.total_upvotes}</span>`;
+      button.innerHTML = `${state.has_upvoted ? "&#9829; Supported" : "&#9825; Support this"} <span data-vote-count>${state.total_upvotes}</span>`;
     } catch (error) {
       showMessage(error.message);
     } finally {
@@ -830,7 +866,11 @@ async function init() {
     if (!select) return;
     const form = select.closest("form");
     const note = form.querySelector('input[name="note"]');
-    if (note) note.required = form.dataset.currentStatus === "open" && select.value === "closed";
+    if (note) {
+      note.required = select.value === "resolved";
+      note.minLength = note.required ? 10 : 0;
+      note.placeholder = note.required ? "Resolution note (10 characters minimum)" : "Optional update note";
+    }
   });
   if (page === "landing") return renderLanding();
   if (page === "login" || page === "admin-login" || page === "register") return renderAuth(page);
@@ -890,7 +930,7 @@ async function init() {
       window.location.href = adminPage ? "/admin-login/" : "/student-login/";
       return;
     }
-    app.innerHTML = `<main class="error-page"><a class="brand" href="/"><span class="brand-mark">cp</span><span>campus<span class="brand-light">pulse</span></span></a><div class="error-card"><span class="unavailable-icon">!</span><p class="eyebrow">WE COULDN’T LOAD THIS PAGE</p><h1>Let’s try that again.</h1><p>${escapeHtml(error.message || "An unexpected error occurred.")}</p><div class="hero-actions"><button class="button button-dark" data-action="retry">Try again</button><a class="button button-outline" href="/student-login/">Log in</a></div></div></main>`;
+    app.innerHTML = `<main class="error-page"><a class="brand" href="/"><span class="brand-mark">cp</span><span>campus<span class="brand-light">pulse</span></span></a><div class="error-card"><span class="unavailable-icon">!</span><p class="eyebrow">WE COULDN'T LOAD THIS PAGE</p><h1>Let's try that again.</h1><p>${escapeHtml(error.message || "An unexpected error occurred.")}</p><div class="hero-actions"><button class="button button-dark" data-action="retry">Try again</button><a class="button button-outline" href="/student-login/">Log in</a></div></div></main>`;
   }
 }
 

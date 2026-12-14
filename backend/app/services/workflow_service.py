@@ -1,19 +1,19 @@
-"""Status workflow + history. Status update aur history write ek hi transaction mein."""
-from typing import Optional
+"""Status transitions and their durable audit trail."""
+from datetime import timedelta
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException
 
-from app.core.constants import IssueStatus
-from app.models.issue import Issue
+from app.core.constants import IssueStatus as S
 from app.models.status_history import StatusHistory
-from app.utils.time_utils import utcnow
+from app.utils.time_utils import ensure_utc, utcnow
 
-# Transition table (Members 3-4 ko handoff mein share hogi)
 ALLOWED_TRANSITIONS = {
-    IssueStatus.OPEN: {IssueStatus.IN_PROGRESS, IssueStatus.CLOSED},
-    IssueStatus.IN_PROGRESS: {IssueStatus.RESOLVED, IssueStatus.OPEN},
-    IssueStatus.RESOLVED: {IssueStatus.CLOSED, IssueStatus.IN_PROGRESS},  # reopen allowed
-    IssueStatus.CLOSED: set(),  # final
+    S.OPEN: {S.ACKNOWLEDGED},
+    S.ACKNOWLEDGED: {S.IN_PROGRESS},
+    S.IN_PROGRESS: {S.RESOLVED},
+    S.RESOLVED: {S.CLOSED, S.OPEN},
+    S.CLOSED: set(),
+    S.MERGED: set(),
 }
 
 
@@ -22,58 +22,48 @@ def can_transition(current: str, new: str) -> bool:
 
 
 def validate_transition(current: str, new: str) -> None:
-    if new not in IssueStatus.ALL:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown status '{new}'")
-    if current == new:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Issue is already '{current}'")
-    if not can_transition(current, new):
-        allowed = sorted(ALLOWED_TRANSITIONS.get(current, set()))
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"Cannot move from '{current}' to '{new}'. Allowed: {allowed or 'none (final status)'}",
-        )
+    if current == new or not can_transition(current, new):
+        raise HTTPException(409, f"Cannot move issue from '{current}' to '{new}'")
 
 
-def record_initial_status(db, issue: Issue, actor_id: Optional[int]) -> StatusHistory:
-    """Issue creation par pehli history entry (old_status = None). Commit caller karega."""
-    entry = StatusHistory(
-        issue_id=issue.id, old_status=None, new_status=issue.status,
-        changed_by_id=actor_id, note="Issue created",
-    )
-    db.add(entry)
-    return entry
+def record_initial_status(db, issue, actor_id):
+    row = StatusHistory(issue_id=issue.id, old_status=None, new_status=issue.status,
+                        changed_by_id=actor_id, note="Issue created")
+    db.add(row)
+    return row
 
 
-def apply_status_change(
-    db, issue: Issue, new_status: str, actor_id: Optional[int],
-    note: Optional[str] = None, commit: bool = True,
-) -> Issue:
-    """Transition validate -> issue update -> history row -> ek commit (atomic)."""
-    old_status = issue.status
-    validate_transition(old_status, new_status)
-
+def apply_status_change(db, issue, new_status, actor_id, note=None, *, commit=True,
+                        allow_owner_reopen=False):
+    old = issue.status
+    validate_transition(old, new_status)
+    now = utcnow()
     note = (note or "").strip() or None
-    if old_status == IssueStatus.OPEN and new_status == IssueStatus.CLOSED and not note:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            "A note (reason) is required to close an issue directly from 'open'",
-        )
+    if new_status == S.RESOLVED and (note is None or len(note) < 10):
+        raise HTTPException(422, "Resolving an issue requires a note of at least 10 characters")
+    if old == S.RESOLVED and new_status == S.OPEN:
+        resolved_at = ensure_utc(issue.resolved_at)
+        if not allow_owner_reopen:
+            raise HTTPException(403, "Only the issue reporter can reopen a resolved issue")
+        if resolved_at is None or now - resolved_at > timedelta(days=7):
+            raise HTTPException(409, "The 7-day reopen window has expired")
 
     try:
-        now = utcnow()
         issue.status = new_status
         issue.updated_at = now
-        if new_status == IssueStatus.RESOLVED:
+        if old == S.OPEN and new_status != S.OPEN and issue.first_response_at is None:
+            from app.services.priority_service import first_response_at
+            if first_response_at(db, issue) is None:
+                issue.first_response_at = now
+        if new_status == S.RESOLVED:
             issue.resolved_at = now
-        elif new_status in (IssueStatus.OPEN, IssueStatus.IN_PROGRESS):
+        elif old == S.RESOLVED and new_status == S.OPEN:
             issue.resolved_at = None
-        if new_status == IssueStatus.CLOSED:
+            issue.last_reopened_at = now
+        if new_status == S.CLOSED:
             issue.closed_at = now
-
-        db.add(StatusHistory(
-            issue_id=issue.id, old_status=old_status, new_status=new_status,
-            changed_by_id=actor_id, note=note,
-        ))
+        db.add(StatusHistory(issue_id=issue.id, old_status=old, new_status=new_status,
+                             changed_by_id=actor_id, note=note, created_at=now))
         if commit:
             db.commit()
             db.refresh(issue)

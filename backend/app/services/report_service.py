@@ -1,4 +1,5 @@
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.abuse_report import AbuseReport
@@ -36,6 +37,9 @@ def create_abuse_report(
                 outside_campus = comment_issue.campus_id != reporter.campus_id
         if comment_issue is None or outside_campus:
             raise HTTPException(status_code=404, detail="Comment not found")
+        if target.is_internal or target.is_hidden or target.is_removed:
+            if reporter is None or reporter.role != "org_admin":
+                raise HTTPException(status_code=404, detail="Comment not found")
 
     new_report = AbuseReport(
         reporter_id=reporter_id,
@@ -48,8 +52,23 @@ def create_abuse_report(
 
     try:
         db.add(new_report)
+        db.flush()
+        from sqlalchemy import func
+        if report_data.issue_id is not None:
+            target_issue = db.query(Issue).filter(Issue.id == report_data.issue_id).with_for_update().first()
+            count = db.query(func.count(func.distinct(AbuseReport.reporter_id))).filter(AbuseReport.issue_id == target_issue.id).scalar()
+            if count >= 3:
+                target_issue.is_hidden = True
+        else:
+            target_comment = db.query(Comment).filter(Comment.id == report_data.comment_id).with_for_update().first()
+            count = db.query(func.count(func.distinct(AbuseReport.reporter_id))).filter(AbuseReport.comment_id == target_comment.id).scalar()
+            if count >= 3:
+                target_comment.is_hidden = True
         db.commit()
         db.refresh(new_report)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="You already reported this item")
     except Exception:
         db.rollback()
         raise

@@ -19,10 +19,12 @@ The API defaults to `http://127.0.0.1:8010`. To use another API origin, define `
 ## Available flows
 
 - Account registration and login, with the authenticated profile read from the API.
-- Student dashboard, issue search/filter/pagination, issue submission, comments, upvotes, status history, and abuse reports.
-- Campus admin issue queue with status and priority updates.
+- Student dashboard, issue search/filter/pagination, campus-scoped issue submission, public comments, upvotes, status history, and issue/comment abuse reports.
+- Campus admin issue queue with scoped status updates, resolution notes, priorities, internal staff notes, and duplicate merging.
 - Organization admin dashboard with account, issue, and pending-report counts.
 - Organization admin campus creation and updates.
-- Organization admin moderation and escalation for pending reports.
+- Organization admin moderation, anonymous reporter reveal after an abuse report, automatic overdue escalations, and weekly campus reports.
+
+Issue status steps, resolution and reopen windows, daily issue limits, first-response targets, weighted priority scores, and campus/organization visibility are enforced by the API. Run `python -m alembic upgrade head` from `backend/` after configuring the database to apply the current schema.
 
 New students can link their account once to an existing active campus from the report setup page. An organization administrator must add the campus first. The API does not support changing an existing campus assignment.

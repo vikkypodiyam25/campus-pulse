@@ -2,6 +2,7 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     Integer,
     String,
     Text,
@@ -52,6 +53,9 @@ class Comment(Base):
         onupdate=func.now(),
         nullable=False
     )
+    is_internal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    is_hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    is_removed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
 
     author = relationship("User")
 

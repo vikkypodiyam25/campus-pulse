@@ -1,6 +1,7 @@
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Form, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
+from typing import Annotated
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
@@ -10,6 +11,10 @@ from app.services.auth_service import register_user, login_user
 
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
+
+
+class EmailPasswordForm(OAuth2PasswordRequestForm):
+    """OAuth2 form that documents username as the email used by this app."""
 
 
 # Register a new user
@@ -53,7 +58,10 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
 # Form login endpoint (used by Swagger OAuth2 Authorize)
 @router.post("/token", response_model=TokenResponse)
 def login_for_swagger(
-    form_data: OAuth2PasswordRequestForm = Depends(),
+    form_data: Annotated[
+        EmailPasswordForm,
+        Depends(EmailPasswordForm),
+    ],
     db: Session = Depends(get_db)
 ):
     try:

@@ -1,6 +1,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 
 from app.api.dependencies import get_current_user
 from app.core.constants import Role
@@ -74,8 +75,8 @@ def update_user(
         if field in changes and changes[field] is None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{field} cannot be empty")
     if "email" in changes and changes["email"] is not None:
-        changes["email"] = changes["email"].lower()
-        exists = db.query(User).filter(User.email == changes["email"], User.id != target.id).first()
+        changes["email"] = changes["email"].strip().lower()
+        exists = db.query(User).filter(func.lower(User.email) == changes["email"], User.id != target.id).first()
         if exists:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already in use")
     if "role" in changes and changes["role"] is not None:

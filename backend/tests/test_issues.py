@@ -20,10 +20,12 @@ def test_create_issue_success(client, category):
 
 
 def test_urgent_category_sets_initial_priority(client, db):
-    cat = Category(name="Campus Safety")
+    cat = Category(name="Safety")
     db.add(cat)
     db.commit()
-    assert create(client, cat).json()["priority"] == "medium"
+    response = create(client, cat)
+    assert response.status_code == 201
+    assert response.json()["priority"] == "critical"
 
 
 def test_create_rejects_invalid_payload(client, category):
@@ -33,15 +35,16 @@ def test_create_rejects_invalid_payload(client, category):
 
 
 def test_create_rejects_protected_fields(client, category):
-    for field, value in [("status", "closed"), ("campus_id", 99), ("creator_id", 5), ("priority", "critical")]:
+    for field, value in [("status", "closed"), ("creator_id", 5), ("priority", "critical")]:
         assert create(client, category, **{field: value}).status_code == 422
+    assert create(client, category, campus_id=99).status_code == 403
 
 
 def test_create_invalid_or_inactive_category(client, db, category):
-    assert client.post("/issues", json=issue_payload(999)).status_code == 400
+    assert client.post("/issues", json=issue_payload(999)).status_code == 422
     category.is_active = False
     db.commit()
-    assert create(client, category).status_code == 400
+    assert create(client, category).status_code == 422
 
 
 def test_create_requires_auth(client, category):
@@ -108,7 +111,8 @@ def test_issue_not_found(client):
 # ---------- anonymous ----------
 def test_anonymous_issue_hides_creator(client, acting, category):
     iid = create(client, category, is_anonymous=True).json()["id"]
-    assert client.get(f"/issues/{iid}").json()["creator_id"] == 1  # owner ko dikhta hai
+    owner_view = client.get(f"/issues/{iid}").json()
+    assert owner_view["creator_id"] is None and owner_view["is_reporter"] is True
     acting(user_id=2, campus_id=1)
     assert client.get(f"/issues/{iid}").json()["creator_id"] is None
     assert client.get("/issues").json()["items"][0]["creator_id"] is None
@@ -134,7 +138,8 @@ def test_non_owner_cannot_edit(client, acting, category):
 def test_cannot_edit_after_in_progress(client, acting, category):
     iid = create(client, category).json()["id"]
     acting(user_id=2, role=Role.CAMPUS_ADMIN, campus_id=1)
-    client.patch(f"/issues/{iid}/status", json={"new_status": "in_progress"})
+    assert client.patch(f"/issues/{iid}/status", json={"new_status": "acknowledged"}).status_code == 200
+    assert client.patch(f"/issues/{iid}/status", json={"new_status": "in_progress"}).status_code == 200
     acting(user_id=1, campus_id=1)
     assert client.patch(f"/issues/{iid}", json={"title": "Too late now"}).status_code == 409
 
@@ -142,14 +147,14 @@ def test_cannot_edit_after_in_progress(client, acting, category):
 # ---------- permissions on status / priority ----------
 def test_student_cannot_change_status_or_priority(client, category):
     iid = create(client, category).json()["id"]
-    assert client.patch(f"/issues/{iid}/status", json={"new_status": "in_progress"}).status_code == 403
+    assert client.patch(f"/issues/{iid}/status", json={"new_status": "acknowledged"}).status_code == 403
     assert client.patch(f"/issues/{iid}/priority", json={"priority": "high"}).status_code == 403
 
 
 def test_campus_admin_scope(client, acting, category):
     iid = create(client, category).json()["id"]
     acting(user_id=2, role=Role.CAMPUS_ADMIN, campus_id=2)  # dusre campus ka admin
-    assert client.patch(f"/issues/{iid}/status", json={"new_status": "in_progress"}).status_code == 404
+    assert client.patch(f"/issues/{iid}/status", json={"new_status": "acknowledged"}).status_code == 404
     acting(user_id=3, role=Role.CAMPUS_ADMIN, campus_id=1)
     assert client.patch(f"/issues/{iid}/priority", json={"priority": "high"}).json()["priority"] == "high"
     assert client.patch(f"/issues/{iid}/priority", json={"priority": "urgent"}).status_code == 422
@@ -159,8 +164,9 @@ def test_recalculate_priority_and_frozen_when_resolved(client, acting, category)
     iid = create(client, category).json()["id"]
     acting(user_id=2, role=Role.CAMPUS_ADMIN, campus_id=1)
     assert client.post(f"/issues/{iid}/recalculate-priority").json()["priority"] == "low"
+    client.patch(f"/issues/{iid}/status", json={"new_status": "acknowledged"})
     client.patch(f"/issues/{iid}/status", json={"new_status": "in_progress"})
-    client.patch(f"/issues/{iid}/status", json={"new_status": "resolved"})
+    client.patch(f"/issues/{iid}/status", json={"new_status": "resolved", "note": "Repaired the issue"})
     assert client.post(f"/issues/{iid}/recalculate-priority").status_code == 409
 
 
@@ -169,5 +175,6 @@ def test_categories_list_and_create_permissions(client, acting, category):
     assert [c["name"] for c in client.get("/issues/categories").json()] == ["Hostel"]
     assert client.post("/issues/categories", json={"name": "Mess"}).status_code == 403
     acting(user_id=9, role=Role.ORG_ADMIN, campus_id=1)
-    assert client.post("/issues/categories", json={"name": "Mess"}).status_code == 201
-    assert client.post("/issues/categories", json={"name": "mess"}).status_code == 409
+    assert client.post("/issues/categories", json={"name": "Mess"}).status_code == 422
+    assert client.post("/issues/categories", json={"name": "Safety"}).status_code == 201
+    assert client.post("/issues/categories", json={"name": "Safety"}).status_code == 409

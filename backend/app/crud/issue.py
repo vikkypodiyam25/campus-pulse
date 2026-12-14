@@ -3,14 +3,15 @@ commit service karti hai (taaki status + history atomic rahe)."""
 from datetime import datetime
 from typing import List, Optional, Tuple
 
-from sqlalchemy import case, or_
+from sqlalchemy import case, or_, and_
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.constants import IssueStatus
 from app.models.category import Category
+from app.core.constants import ISSUE_CATEGORIES
 from app.models.issue import Issue
 from app.models.status_history import StatusHistory
-from app.services.priority_service import PRIORITY_RANK
+from app.services.priority_service import priority_score
 
 
 # ---------- categories ----------
@@ -24,6 +25,7 @@ def get_category_by_name(db: Session, name: str) -> Optional[Category]:
 
 def list_categories(db: Session, active_only: bool = True) -> List[Category]:
     q = db.query(Category)
+    q = q.filter(Category.name.in_(ISSUE_CATEGORIES))
     if active_only:
         q = q.filter(Category.is_active.is_(True))
     return q.order_by(Category.name).all()
@@ -38,11 +40,13 @@ def create_category(db: Session, name: str, description: Optional[str]) -> Categ
 
 # ---------- issues ----------
 def create_issue(db: Session, *, title: str, description: str, category_id: int,
-                 campus_id: Optional[int], creator_id: int, is_anonymous: bool, priority: str) -> Issue:
+                 campus_id: Optional[int], creator_id: int, is_anonymous: bool, priority: str,
+                 is_private: bool = False) -> Issue:
     issue = Issue(
         title=title, description=description, category_id=category_id,
         campus_id=campus_id, creator_id=creator_id, is_anonymous=is_anonymous,
         status=IssueStatus.OPEN, priority=priority,
+        is_private=is_private,
     )
     db.add(issue)
     db.flush()  # id mil jaati hai, commit service karegi
@@ -77,10 +81,19 @@ def list_issues(
     status: Optional[str] = None, priority: Optional[str] = None,
     category_id: Optional[int] = None, search: Optional[str] = None,
     sort: str = "newest", page: int = 1, page_size: int = 20,
+    include_orgwide: bool = False,
+    include_hidden: bool = False,
 ) -> Tuple[List[Issue], int]:
     q = db.query(Issue).options(joinedload(Issue.category))
+    if not include_hidden:
+        q = q.filter(Issue.is_hidden.is_(False), Issue.is_removed.is_(False))
     if campus_id is not None:
-        q = q.filter(Issue.campus_id == campus_id)
+        campus_scope = Issue.campus_id == campus_id
+        if include_orgwide:
+            campus_scope = or_(campus_scope, and_(Issue.campus_id.is_(None), Issue.is_private.is_(False)))
+        q = q.filter(campus_scope)
+    elif include_orgwide:
+        q = q.filter(Issue.campus_id.is_(None), Issue.is_private.is_(False))
     if creator_id is not None:
         q = q.filter(Issue.creator_id == creator_id)
     if status:
@@ -98,8 +111,15 @@ def list_issues(
     if sort == "oldest":
         q = q.order_by(Issue.created_at.asc(), Issue.id.asc())
     elif sort == "priority":
-        rank = case(*[(Issue.priority == p, r) for p, r in PRIORITY_RANK.items()], else_=0)
-        q = q.order_by(rank.desc(), Issue.created_at.desc(), Issue.id.desc())
+        ranked = q.all()
+        active_statuses = (IssueStatus.OPEN, IssueStatus.ACKNOWLEDGED, IssueStatus.IN_PROGRESS)
+        ranked.sort(key=lambda issue: (
+            0 if issue.status in active_statuses else 1,
+            -priority_score(db, issue) if issue.status in active_statuses else 0,
+            issue.created_at,
+            issue.id,
+        ))
+        return ranked[(page - 1) * page_size:page * page_size], total
     else:  # newest
         q = q.order_by(Issue.created_at.desc(), Issue.id.desc())
 

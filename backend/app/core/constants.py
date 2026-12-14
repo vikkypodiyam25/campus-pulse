@@ -7,11 +7,17 @@ ROLES = [
 
 ISSUE_STATUSES = [
     "open",
+    "acknowledged",
     "in_progress",
     "resolved",
     "closed",
     "merged"
 ]
+
+ISSUE_CATEGORIES = (
+    "Facilities", "Hostel", "Food & Dining", "Safety",
+    "Health & Hygiene", "Harassment", "Other",
+)
 
 ISSUE_PRIORITIES = [
     "low",
@@ -29,6 +35,7 @@ class Role:
 
 class IssueStatus:
     OPEN = "open"
+    ACKNOWLEDGED = "acknowledged"
     IN_PROGRESS = "in_progress"
     RESOLVED = "resolved"
     CLOSED = "closed"

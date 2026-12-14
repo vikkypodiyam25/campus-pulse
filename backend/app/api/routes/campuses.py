@@ -118,18 +118,6 @@ def submit_campus_request(
     return {"id": request.id, "campus_name": request.campus_name, "organization": request.organization, "status": request.status}
 
 
-@router.get("/requests/mine")
-def list_my_campus_requests(
-    db: Session = Depends(get_db),
-    student=Depends(get_current_user),
-):
-    if student.role != Role.STUDENT:
-        raise HTTPException(status_code=403, detail="Only students can view their campus requests")
-    return db.query(CampusRequest).filter(
-        CampusRequest.student_id == student.id,
-    ).order_by(CampusRequest.created_at.desc(), CampusRequest.id.desc()).all()
-
-
 @router.get("/requests", response_model=list[CampusRequestResponse])
 def list_campus_requests(
     db: Session = Depends(get_db),

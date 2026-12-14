@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import (Integer, String, Text, ForeignKey, DateTime, CheckConstraint,func)
+from sqlalchemy import (Integer, String, Text, ForeignKey, DateTime, CheckConstraint, UniqueConstraint, func)
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db.database import Base
 from app.core.constants import ReportStatus
@@ -63,6 +63,8 @@ class AbuseReport(Base):
     )
 
     __table_args__ = (
+        UniqueConstraint("reporter_id", "issue_id", name="uq_reporter_issue_abuse"),
+        UniqueConstraint("reporter_id", "comment_id", name="uq_reporter_comment_abuse"),
         CheckConstraint(
             """
             (issue_id IS NOT NULL AND comment_id IS NULL)

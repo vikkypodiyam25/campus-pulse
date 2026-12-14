@@ -30,7 +30,7 @@ class AbuseReportCreate(BaseModel):
 # API report details return karegi
 class AbuseReportResponse(BaseModel):
     id: int
-    reporter_id: int
+    reporter_id: int | None
     issue_id: int | None
     comment_id: int | None
     reason: str

@@ -31,10 +31,16 @@ class Issue(Base):
     status = Column(String(20), nullable=False, default=IssueStatus.OPEN, index=True)
     priority = Column(String(20), nullable=False, default=Priority.LOW, index=True)
     is_anonymous = Column(Boolean, nullable=False, default=False)
+    is_private = Column(Boolean, nullable=False, default=False, server_default="0")
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
     resolved_at = Column(DateTime(timezone=True), nullable=True)
     closed_at = Column(DateTime(timezone=True), nullable=True)
+    first_response_at = Column(DateTime(timezone=True), nullable=True)
+    last_reopened_at = Column(DateTime(timezone=True), nullable=True)
+    merged_into_id = Column(Integer, ForeignKey("issues.id"), nullable=True, index=True)
+    is_hidden = Column(Boolean, nullable=False, default=False, server_default="0")
+    is_removed = Column(Boolean, nullable=False, default=False, server_default="0")
 
     category = relationship("Category")
     status_history = relationship(
